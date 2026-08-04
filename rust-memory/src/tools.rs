@@ -238,6 +238,23 @@ impl MemoryServer {
         }
     }
 
+    /// Return the stable tool catalog without opening a database. The shared HTTP
+    /// project endpoint uses this before the client supplies its MCP roots.
+    pub fn tool_definitions() -> Vec<rmcp::model::Tool> {
+        Self::tool_router().list_all()
+    }
+
+    /// Build the capability response shared by stdio and HTTP transports.
+    pub fn server_info() -> ServerInfo {
+        let mut info = ServerInfo::default();
+        info.protocol_version = ProtocolVersion::V_2024_11_05;
+        info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        info.server_info =
+            Implementation::new(crate::config::SERVER_NAME, env!("CARGO_PKG_VERSION"));
+        info.instructions = Some("Self-owned Rust memory MCP server over sqlite-vec".to_string());
+        info
+    }
+
     /// Start a query timer; records elapsed time into `stats` when the returned
     /// guard drops at the end of the tool handler.
     fn timer(&self) -> QueryTimer {
@@ -832,18 +849,6 @@ impl ServerHandler for MemoryServer {
     /// Advertise the server name (`"memory"`) the opencode client expects, so
     /// capability negotiation succeeds.
     fn get_info(&self) -> ServerInfo {
-        // ServerInfo (= InitializeResult) and Implementation are #[non_exhaustive],
-        // so we cannot use struct-literal syntax from outside the crate. Build via
-        // the public constructors / builder methods instead.
-        let mut info = ServerInfo::default();
-        info.protocol_version = ProtocolVersion::V_2024_11_05;
-        info.capabilities = ServerCapabilities::builder().enable_tools().build();
-        info.server_info = Implementation::new(
-            crate::config::SERVER_NAME,
-            env!("CARGO_PKG_VERSION"),
-        );
-        info.instructions =
-            Some("Self-owned Rust memory MCP server over sqlite-vec".to_string());
-        info
+        Self::server_info()
     }
 }

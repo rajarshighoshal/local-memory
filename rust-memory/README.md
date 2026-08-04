@@ -1,6 +1,6 @@
 # opencode-memory
 
-Persistent, semantic **memory for AI coding agents** — one self-contained Rust binary that speaks the **Model Context Protocol (MCP)** over stdio, so [opencode](https://opencode.ai), [Claude Code](https://www.anthropic.com/claude-code), [Codex CLI](https://github.com/openai/codex), and any other MCP client share the same memory.
+Persistent, semantic **memory for AI coding agents** — one self-contained Rust binary that speaks the **Model Context Protocol (MCP)** over stdio or authenticated loopback HTTP, so [opencode](https://opencode.ai), [Claude Code](https://www.anthropic.com/claude-code), [Codex CLI](https://github.com/openai/codex), and any other MCP client share the same memory.
 
 Storage is **SQLite + [sqlite-vec](https://github.com/asg017/sqlite-vec)** (compiled in); embeddings come from a local **[llama.cpp](https://github.com/ggml-org/llama.cpp)** server the binary starts on demand. No Python, no cloud, no external database — memories never leave your machine.
 
@@ -20,6 +20,19 @@ Point any MCP client at the binary with a scope argument — that's the only req
 { "command": ["opencode-memory", "global"] }   // cross-project store
 { "command": ["opencode-memory", "project"] }  // per-project store, anchored to the repo root
 ```
+
+For several clients on one machine, run one shared process instead:
+
+```bash
+opencode-memory serve --listen 127.0.0.1:11435 \
+  --token-file ~/.config/opencode/memory/daemon.token
+```
+
+Configure Streamable HTTP clients at `/mcp/global` or `/mcp/project` with
+`Authorization: Bearer <token>`. The token file must be a regular private file
+(`0600` on Unix) containing at least 32 bytes. Project scope is resolved from
+the client's MCP `roots/list` response and fails closed unless it names exactly
+one existing local directory. The stdio commands remain fully supported.
 
 The binary is self-contained: it anchors project memory to the repo root, lazily starts the embedding server, and runs its own weekly backup / integrity-check / association-graph consolidation. Every default (DB location, embedding endpoint, model, dimension) is overridable via `MCP_*` / `MEMORY_*` env vars.
 

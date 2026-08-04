@@ -1,7 +1,9 @@
 //! opencode-memory — a single Rust binary providing persistent semantic memory
 //! for AI agents over the Model Context Protocol (MCP).
 //!
-//! A self-contained stdio MCP server, invoked as `opencode-memory <global|project>`.
+//! A self-contained MCP server. `opencode-memory <global|project>` keeps the
+//! stdio compatibility path; `opencode-memory serve` runs one authenticated
+//! loopback Streamable HTTP daemon for both scopes.
 //! It anchors project memory to the repo root, lazily starts a local llama.cpp
 //! embedding server, and runs weekly maintenance itself — no wrapper or cron
 //! required. Stores memories in SQLite + sqlite-vec and embeds via the llama.cpp
@@ -23,6 +25,7 @@
 
 mod config;
 mod consolidate;
+mod daemon;
 mod embed;
 mod error;
 mod evict;
@@ -62,6 +65,10 @@ async fn main() -> anyhow::Result<()> {
     // embedding calls (reads stored embeddings). stdout is a human/cron log here,
     // not the JSON-RPC transport.
     let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("serve") {
+        let options = daemon::ServeOptions::parse(&argv[2..])?;
+        return daemon::serve(options).await;
+    }
     if argv.get(1).map(String::as_str) == Some("consolidate") {
         let db = argv
             .get(2)
@@ -78,7 +85,9 @@ async fn main() -> anyhow::Result<()> {
     // argv[1] = scope, exactly like the memory-mcp wrapper (global|project).
     let scope_arg = std::env::args().nth(1).unwrap_or_default();
     let scope = Scope::parse(&scope_arg).ok_or_else(|| {
-        anyhow::anyhow!("usage: opencode-memory <global|project> | consolidate <db-path>")
+        anyhow::anyhow!(
+            "usage: opencode-memory <global|project> | serve [--listen HOST:PORT] [--token-file PATH] | consolidate <db-path>"
+        )
     })?;
 
     let cfg = Config::from_env(scope)?;
@@ -110,7 +119,9 @@ async fn main() -> anyhow::Result<()> {
     let config = Arc::new(cfg);
 
     // Boot the stdio MCP server and block until the peer disconnects.
-    let service = MemoryServer::new(storage, embed, config).serve(stdio()).await?;
+    let service = MemoryServer::new(storage, embed, config)
+        .serve(stdio())
+        .await?;
     service.waiting().await?;
     Ok(())
 }

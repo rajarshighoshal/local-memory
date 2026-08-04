@@ -18,7 +18,7 @@ Agents forget everything between sessions. This gives them a durable, searchable
 - **Semantic + hybrid search** — vector KNN over embeddings, plus a `hybrid` mode that fuses vector search with FTS5 BM25 via Reciprocal Rank Fusion, so exact technical tokens (function names, identifiers) rank too.
 - **Association graph** — weekly consolidation links related memories by similarity; query `connected` neighbors, shortest `path`, `subgraph`, link-prediction (`infer`), and `suggest`.
 - **8 MCP tools** — `memory_store`, `memory_search`, `memory_list`, `memory_update`, `memory_delete`, `memory_health`, `memory_stats`, `memory_graph`.
-- **Local & private** — SQLite on disk, embeddings via local llama.cpp; MCP over stdio, never touches the network.
+- **Local & private** — SQLite on disk, embeddings via local llama.cpp; stdio or bearer-authenticated loopback MCP, never leaves the machine.
 - **Pure Rust** — one statically-linked binary (sqlite-vec compiled in). No runtime dependencies beyond the embedding server.
 
 ## Requirements
@@ -99,6 +99,27 @@ cd opencode-memory
 Because the binary is self-contained, **the command is the only required setting** — every env var is an optional override of a working default (global store under `~/.config/opencode/memory`, embeddings from llama.cpp on `:11434`, dim 2560). Project scope auto-anchors to the repo root, so it needs no path at all. To use a different embedding model, set `MCP_EXTERNAL_EMBEDDING_URL`/`MODEL` and `MCP_EXTERNAL_EMBEDDING_DIM` (its width).
 
 > Older setups can still point at the `memory-mcp` wrapper — it's now a thin shim that just locates and execs the binary.
+
+### Shared HTTP daemon (optional)
+
+If several CLIs are active at once, one authenticated loopback process avoids a
+separate memory-server process per client and scope:
+
+```bash
+mkdir -p ~/.config/opencode/memory
+# Create a random token using your password manager or OS random source, then:
+chmod 600 ~/.config/opencode/memory/daemon.token
+opencode-memory serve --listen 127.0.0.1:11435 \
+  --token-file ~/.config/opencode/memory/daemon.token
+```
+
+Use `http://127.0.0.1:11435/mcp/global` and
+`http://127.0.0.1:11435/mcp/project` as Streamable HTTP MCP endpoints with an
+`Authorization: Bearer <token>` header. `/health` is a loopback-only readiness
+endpoint. The project endpoint asks the client for MCP roots and accepts exactly
+one existing local `file://` directory; missing or ambiguous roots are rejected.
+The legacy `opencode-memory global|project` stdio transport remains available as
+the rollback path and uses the same databases and tool schemas.
 
 ## Search modes (`memory_search` `mode`)
 
