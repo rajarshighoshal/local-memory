@@ -17,3 +17,7 @@ installers = ["shell"]
 # only: the server shells out to a local llama-server and uses Unix paths, so a
 # Windows build would not work.
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+
+[dist.github-custom-runners]
+# GitHub retired macos-14 ARM64 runners; macos-latest resolves to supported ARM64 macOS.
+aarch64-apple-darwin = "macos-latest"
