@@ -23,6 +23,7 @@
     clippy::missing_transmute_annotations
 )]
 
+mod cli;
 mod config;
 mod consolidate;
 mod daemon;
@@ -65,6 +66,9 @@ async fn main() -> anyhow::Result<()> {
     // embedding calls (reads stored embeddings). stdout is a human/cron log here,
     // not the JSON-RPC transport.
     let argv: Vec<String> = std::env::args().collect();
+    if cli::try_dispatch(&argv).await? {
+        return Ok(());
+    }
     if argv.get(1).map(String::as_str) == Some("serve") {
         let options = daemon::ServeOptions::parse(&argv[2..])?;
         return daemon::serve(options).await;
@@ -86,7 +90,7 @@ async fn main() -> anyhow::Result<()> {
     let scope_arg = std::env::args().nth(1).unwrap_or_default();
     let scope = Scope::parse(&scope_arg).ok_or_else(|| {
         anyhow::anyhow!(
-            "usage: local-memory <global|project> | serve [--listen HOST:PORT] [--token-file PATH] | consolidate <db-path>"
+            "usage: local-memory <global|project> | serve | search | store | list | status | hook | consolidate <db-path> (try --help)"
         )
     })?;
 

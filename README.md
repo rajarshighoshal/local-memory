@@ -38,12 +38,16 @@ Follow these four steps in order when installing `local-memory` on a user's mach
    cargo binstall -y local-memory || cargo install local-memory
    ```
    Resolve the absolute binary path (`~/.local/bin/local-memory` or `~/.cargo/bin/local-memory`). Write that absolute path into MCP config files so GUI apps and background daemons with minimal `PATH` still find the binary.
-3. Plug `local-memory` into every installed assistant. The wiring script detects installed tools, backs up modified files as `<file>.bak.<timestamp>`, preserves unrelated keys and other MCP servers, and skips tools that are not installed:
+3. Plug `local-memory` into every installed assistant. The wiring script detects installed tools, backs up modified files as `<file>.bak.<timestamp>`, registers `memory-global` + `memory-project`, auto-allows non-destructive memory tools (`memory_delete` stays confirmation-gated), adds `<5ms` read-only `SessionStart` startup context hooks for Claude Code and Antigravity, and syncs a 3-line `## Memory` rule:
    ```bash
    curl -fsSL https://raw.githubusercontent.com/rajarshighoshal/local-memory/main/wire-memory-mcp.sh | bash
    ```
    If wiring a client manually, use the schemas in [Per-client MCP configuration](#per-client-mcp-configuration). On Claude Desktop, register `memory-global` only (Desktop runs with working directory `/`, not a project folder).
-4. Run a read-only stdio MCP health probe (creates no test memories):
+4. Run a read-only health check (creates no test memories):
+   ```bash
+   local-memory status
+   ```
+   Or test the stdio JSON-RPC `memory_health` handshake directly:
    ```bash
    python3 -c '
    import json, os, shutil, subprocess
@@ -179,7 +183,20 @@ local-memory serve --listen 127.0.0.1:11435 \
   --token-file ~/.config/local-memory/daemon.token
 ```
 
-Point Streamable HTTP clients at `http://127.0.0.1:11435/mcp/global` and `http://127.0.0.1:11435/mcp/project` with `Authorization: Bearer <token>`. `/health` returns daemon readiness. The daemon rejects non-loopback bind addresses (`0.0.0.0` or LAN IPs) and symlink or world-readable token files. `/mcp/project` resolves the workspace directory from the client's MCP `roots/list` response and anchors subdirectories to the enclosing repo root.
+Point Streamable HTTP clients at `http://127.0.0.1:11435/mcp/global` and `http://127.0.0.1:11435/mcp/project` with `Authorization: Bearer <token>`. `/health` returns daemon readiness. The daemon rejects non-loopback bind addresses (`0.0.0.0` or LAN IPs) and symlink or world-readable token files. `/mcp/project` resolves the workspace directory from `X-Project-Root`, `/mcp/project?root=/abs/path`, or the client's MCP `roots/list` response, anchoring subdirectories to the enclosing repo root.
+
+## Terminal CLI & startup hooks
+
+You can also query, save, and inspect memories directly from the shell or scripts without an MCP session:
+
+```bash
+local-memory status
+local-memory list --scope project --limit 5
+local-memory search --scope project --mode hybrid "sqlite locking"
+local-memory store --scope project --tags "arch,db" --type decision "Use WAL + busy_timeout=5000 across concurrent MCP processes."
+```
+
+`local-memory hook claude` and `local-memory hook agy` read SQLite directly in read-only mode (`<5ms`, no `llama-server` call and no `.local-memory/` created in empty directories) to inject up to 3 global preferences and 5 recent project memories at `SessionStart`. `./wire-memory-mcp.sh` registers both hooks automatically.
 
 ## MCP tools (8 tools)
 

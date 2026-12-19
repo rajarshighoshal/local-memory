@@ -288,6 +288,12 @@ impl ProjectMemoryServer {
         &self,
         context: &RequestContext<RoleServer>,
     ) -> Result<Arc<MemoryServer>, McpError> {
+        if let Some(parts) = context.extensions.get::<axum::http::request::Parts>() {
+            if let Some(explicit_root) = project_root_from_http_parts(parts)? {
+                *self.selected_root.write().await = Some(explicit_root.clone());
+                return self.projects.server_for(&explicit_root);
+            }
+        }
         {
             let selected_root = self.selected_root.read().await;
             if let Some(root) = selected_root.as_ref() {
@@ -301,7 +307,7 @@ impl ProjectMemoryServer {
         if let Some(info) = context.peer.peer_info() {
             if info.capabilities.roots.is_none() {
                 return Err(McpError::invalid_params(
-                    "project memory over HTTP requires an MCP client advertising `roots` capability (or use `local-memory project` over stdio)",
+                    "project memory over HTTP requires either `?root=/abs/path`, an `X-Project-Root` header, or an MCP client advertising `roots` capability (or use `local-memory project` over stdio)",
                     None,
                 ));
             }
@@ -330,6 +336,69 @@ impl ProjectMemoryServer {
     }
 }
 
+fn validate_local_dir(path: &Path, label: &str) -> Result<PathBuf, McpError> {
+    let canonical = std::fs::canonicalize(path).map_err(|e| {
+        McpError::invalid_params(
+            format!("canonicalize {label} {}: {e}", path.display()),
+            None,
+        )
+    })?;
+    if !canonical.is_dir() {
+        return Err(McpError::invalid_params(
+            format!("{label} {} is not a directory", canonical.display()),
+            None,
+        ));
+    }
+    Ok(canonical)
+}
+
+fn project_root_from_http_parts(
+    parts: &axum::http::request::Parts,
+) -> Result<Option<PathBuf>, McpError> {
+    if let Some(header_val) = parts.headers.get("x-project-root") {
+        let raw = header_val
+            .to_str()
+            .map_err(|_| McpError::invalid_params("X-Project-Root header must be UTF-8", None))?
+            .trim();
+        if raw.is_empty() {
+            return Err(McpError::invalid_params(
+                "X-Project-Root header must not be empty",
+                None,
+            ));
+        }
+        let expanded = expand_home(raw)
+            .map_err(|e| McpError::invalid_params(format!("X-Project-Root: {e}"), None))?;
+        return validate_local_dir(&expanded, "X-Project-Root").map(Some);
+    }
+
+    if let Some(query) = parts.uri.query() {
+        let roots: Vec<String> = url::form_urlencoded::parse(query.as_bytes())
+            .filter(|(k, _)| k == "root")
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        if roots.len() > 1 {
+            return Err(McpError::invalid_params(
+                "ambiguous multiple `root` query parameters on /mcp/project",
+                None,
+            ));
+        }
+        if let Some(raw) = roots.first() {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(McpError::invalid_params(
+                    "`root` query parameter must not be empty",
+                    None,
+                ));
+            }
+            let expanded = expand_home(trimmed)
+                .map_err(|e| McpError::invalid_params(format!("query `root`: {e}"), None))?;
+            return validate_local_dir(&expanded, "query `root`").map(Some);
+        }
+    }
+
+    Ok(None)
+}
+
 fn project_root_from_roots(roots: &[Root]) -> Result<PathBuf, McpError> {
     if roots.len() != 1 {
         return Err(McpError::invalid_params(
@@ -351,19 +420,7 @@ fn project_root_from_roots(roots: &[Root]) -> Result<PathBuf, McpError> {
     let path = url
         .to_file_path()
         .map_err(|_| McpError::invalid_params("MCP root is not a local file path", None))?;
-    let canonical = std::fs::canonicalize(&path).map_err(|e| {
-        McpError::invalid_params(
-            format!("canonicalize MCP root {}: {e}", path.display()),
-            None,
-        )
-    })?;
-    if !canonical.is_dir() {
-        return Err(McpError::invalid_params(
-            format!("MCP root {} is not a directory", canonical.display()),
-            None,
-        ));
-    }
-    Ok(canonical)
+    validate_local_dir(&path, "MCP root")
 }
 
 impl ServerHandler for ProjectMemoryServer {
@@ -525,6 +582,41 @@ mod tests {
             project_root_from_roots(&[root(uri.as_str())]).unwrap(),
             expected
         );
+    }
+
+    #[test]
+    fn http_parts_resolve_header_and_query_roots() {
+        let expected = std::fs::canonicalize(std::env::temp_dir()).expect("temp dir");
+        let encoded: String =
+            url::form_urlencoded::byte_serialize(expected.to_string_lossy().as_bytes()).collect();
+
+        let (q_parts, _) = axum::http::Request::builder()
+            .uri(format!("/mcp/project?root={encoded}"))
+            .body(())
+            .unwrap()
+            .into_parts();
+        assert_eq!(
+            project_root_from_http_parts(&q_parts).unwrap(),
+            Some(expected.clone())
+        );
+
+        let (h_parts, _) = axum::http::Request::builder()
+            .uri("/mcp/project")
+            .header("x-project-root", expected.to_string_lossy().as_ref())
+            .body(())
+            .unwrap()
+            .into_parts();
+        assert_eq!(
+            project_root_from_http_parts(&h_parts).unwrap(),
+            Some(expected)
+        );
+
+        let (bad_parts, _) = axum::http::Request::builder()
+            .uri("/mcp/project?root=/definitely/missing/dir/12345")
+            .body(())
+            .unwrap()
+            .into_parts();
+        assert!(project_root_from_http_parts(&bad_parts).is_err());
     }
 
     #[test]

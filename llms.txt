@@ -15,16 +15,17 @@ When asked to install and wire `local-memory`:
    - Prebuilt macOS/Linux installer: `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/rajarshighoshal/local-memory/releases/latest/download/local-memory-installer.sh | sh`
    - Cargo fallback: `cargo binstall -y local-memory || cargo install local-memory`
    - Resolve the absolute binary path (`~/.local/bin/local-memory` or `~/.cargo/bin/local-memory`).
-3. Configure installed coding assistants non-destructively (creates `.bak.<ts>` backups, preserves unrelated keys, skips uninstalled tools, registers `memory-global` + `memory-project` on coding CLIs/IDEs and `memory-global` only on Claude Desktop):
+3. Configure installed coding assistants non-destructively (creates `.bak.<ts>` backups, registers `memory-global` + `memory-project`, auto-allows non-delete memory tools, configures `<5ms` `SessionStart` context hooks for Claude Code and Antigravity, and syncs a 3-line `## Memory` rule):
    - `curl -fsSL https://raw.githubusercontent.com/rajarshighoshal/local-memory/main/wire-memory-mcp.sh | bash`
-4. Run a read-only stdio JSON-RPC `initialize` + `tools/call` (`memory_health`) check against `"$BIN" global` and verify `"status": "healthy"`. Tell the user which active CLI or IDE sessions to restart.
+4. Run `local-memory status` (or a read-only stdio JSON-RPC `memory_health` check against `"$BIN" global`) and verify healthy status. Tell the user which active CLI or IDE sessions to restart.
 
 ## Technical facts
 
 - Scopes:
   - `local-memory global`: `~/.config/local-memory/global.db` (fallback `~/.config/opencode/memory/global.db`).
   - `local-memory project`: `<repo-root>/.local-memory/project.db` (fallback `<repo-root>/.opencode-memory/project.db`).
-- Shared loopback HTTP daemon: `local-memory serve --listen 127.0.0.1:11435 --token-file ~/.config/local-memory/daemon.token` serves `/mcp/global`, `/mcp/project` (Bearer auth + MCP `roots/list` repo-root anchoring), and `/health`.
+- Terminal CLI subcommands: `local-memory status`, `local-memory list`, `local-memory search`, `local-memory store`, `local-memory consolidate <db>`, and `local-memory hook <claude|agy|text>`.
+- Shared loopback HTTP daemon: `local-memory serve --listen 127.0.0.1:11435 --token-file ~/.config/local-memory/daemon.token` serves `/mcp/global`, `/mcp/project` (Bearer auth + `X-Project-Root` header, `?root=/abs/path`, or MCP `roots/list` repo-root anchoring), and `/health`.
 - Memory & offline behavior: Rust binary uses 4 to 10 MB RSS. `llama-server` runs locally on `127.0.0.1:11434` with `-m <sha256-verified-gguf> --cache-ram 0 --sleep-idle-seconds 300`, unloading the model to 0 MB RSS after 5 minutes idle. Set `MEMORY_EMBED_MODEL_PATH` and `MCP_EXTERNAL_EMBEDDING_DIM` for air-gapped or smaller GGUF models.
 - 8 MCP tools:
   - `memory_store`: `{ content, metadata?: { tags?, type?, ...extra }, conversation_id? }`

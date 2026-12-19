@@ -30,5 +30,23 @@
       },
       "enabled": true
     }
+  },
+  "permission": {
+    "memory-global_memory_search": "allow",
+    "memory-global_memory_list": "allow",
+    "memory-global_memory_store": "allow",
+    "memory-global_memory_update": "allow",
+    "memory-global_memory_graph": "allow",
+    "memory-global_memory_health": "allow",
+    "memory-global_memory_stats": "allow",
+    "memory-global_memory_delete": "ask",
+    "memory-project_memory_search": "allow",
+    "memory-project_memory_list": "allow",
+    "memory-project_memory_store": "allow",
+    "memory-project_memory_update": "allow",
+    "memory-project_memory_graph": "allow",
+    "memory-project_memory_health": "allow",
+    "memory-project_memory_stats": "allow",
+    "memory-project_memory_delete": "ask"
   }
 }

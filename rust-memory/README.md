@@ -37,7 +37,8 @@ Register `local-memory` with a `global` or `project` argument:
 
 - `global`: `~/.config/local-memory/global.db` (cross-project preferences and engineering lessons).
 - `project`: `<repo-root>/.local-memory/project.db` (auto-anchors to the enclosing Git or project root so memory follows the repo folder).
-- `serve`: `local-memory serve --listen 127.0.0.1:11435 --token-file ~/.config/local-memory/daemon.token` runs one shared loopback Streamable HTTP daemon for multiple active clients.
+- `serve`: `local-memory serve --listen 127.0.0.1:11435 --token-file ~/.config/local-memory/daemon.token` runs one shared loopback Streamable HTTP daemon (`/mcp/global` and `/mcp/project`, supporting MCP `roots/list`, `X-Project-Root`, or `?root=/abs/path`).
+- Direct CLI & hooks: `local-memory status`, `local-memory list`, `local-memory search`, `local-memory store`, and `<5ms` `SessionStart` context hooks (`local-memory hook claude|agy`).
 
 ## Key details
 

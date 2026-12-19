@@ -194,6 +194,26 @@ async fn daemon_authenticates_resolves_project_root_and_reconnects() {
     );
     no_root_client.cancel().await.expect("close no-root client");
 
+    // A client WITHOUT `roots` capability succeeds when `?root=<dir>` is supplied
+    // on the endpoint URL, and subdirectory paths still anchor to the repo root.
+    let encoded_subdir: String =
+        url::form_urlencoded::byte_serialize(subdir.to_string_lossy().as_bytes()).collect();
+    let query_endpoint = format!("{endpoint}?root={encoded_subdir}");
+    let query_transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(query_endpoint).auth_header(TOKEN),
+    );
+    let query_client = NoRootClient
+        .serve(query_transport)
+        .await
+        .expect("connect query-root client");
+    let health = query_client
+        .call_tool(CallToolRequestParams::new("memory_health"))
+        .await
+        .expect("project health via ?root= fallback");
+    assert_ne!(health.is_error, Some(true));
+    assert!(!subdir.join(".local-memory/project.db").exists());
+    query_client.cancel().await.expect("close query-root client");
+
     drop(guard);
     std::fs::remove_dir_all(&base).expect("remove test directory");
 }
