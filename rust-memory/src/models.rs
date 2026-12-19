@@ -29,7 +29,11 @@ pub fn normalize_tags(tags: &[String]) -> Vec<String> {
             t = t.replace(',', "-");
         }
         if t.len() > MAX_TAG_LENGTH {
-            t.truncate(MAX_TAG_LENGTH);
+            let mut end = MAX_TAG_LENGTH;
+            while !t.is_char_boundary(end) {
+                end -= 1;
+            }
+            t.truncate(end);
         }
         let lower = t.to_lowercase();
         if seen_lower.contains(&lower) {
@@ -235,14 +239,17 @@ impl TagMatch {
 /// the `*_iso` columns, so the two branches must be reproduced exactly for
 /// stored strings to round-trip.
 pub fn epoch_to_iso(ts: f64) -> String {
-    use chrono::{DateTime, Timelike, Utc};
-    // Split the timestamp into whole seconds (truncated toward the epoch) and
-    // nanoseconds, then build a UTC datetime to format.
-    let secs = ts.floor() as i64;
-    let nanos = ((ts - ts.floor()) * 1_000_000_000.0).round() as u32;
-    let dt: DateTime<Utc> =
-        DateTime::from_timestamp(secs, nanos).unwrap_or_else(|| DateTime::from_timestamp(0, 0).unwrap());
-    let micros = dt.nanosecond() / 1_000;
+    use chrono::{DateTime, Utc};
+    if !ts.is_finite() {
+        return "1970-01-01T00:00:00Z".to_string();
+    }
+    // Round to whole microseconds first so `.9999999` rolls cleanly into the
+    // next second instead of overflowing nanoseconds to 1_000_000_000.
+    let total_us = (ts * 1_000_000.0).round() as i128;
+    let secs = total_us.div_euclid(1_000_000) as i64;
+    let micros = total_us.rem_euclid(1_000_000) as u32;
+    let dt: DateTime<Utc> = DateTime::from_timestamp(secs, micros * 1_000)
+        .unwrap_or_else(|| DateTime::from_timestamp(0, 0).unwrap());
     if micros == 0 {
         dt.format("%Y-%m-%dT%H:%M:%S").to_string() + "Z"
     } else {
@@ -333,5 +340,22 @@ mod tests {
         assert_eq!(SearchHit::relevance_from_distance(2.0), 0.0);
         assert!((SearchHit::relevance_from_distance(1.0) - 0.5).abs() < 1e-12);
         assert_eq!(SearchHit::relevance_from_distance(3.0), 0.0);
+    }
+
+    #[test]
+    fn normalize_tags_multibyte_utf8_does_not_panic() {
+        // 'λ' is 2 bytes; 51 * 2 = 102 bytes, and byte 100 lands on a boundary,
+        // while '—' is 3 bytes; 34 * 3 = 102 bytes, so byte 100 lands mid-char!
+        let tag = "—".repeat(34);
+        assert_eq!(tag.len(), 102);
+        let norm = normalize_tags(&[tag]);
+        assert_eq!(norm.len(), 1);
+        assert!(norm[0].len() <= MAX_TAG_LENGTH);
+    }
+
+    #[test]
+    fn iso_submicrosecond_rollover_is_valid() {
+        // .9999999 rounds to the next whole second rather than emitting 7 fractional digits.
+        assert_eq!(epoch_to_iso(1700000000.9999999), "2023-11-14T22:13:21Z");
     }
 }

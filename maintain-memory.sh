@@ -18,13 +18,14 @@ maintain_one() {
     return 1
   fi
 
-  local db_dir backup_dir backup_path qc
+  local db_dir backup_dir backup_path escaped_path qc
   db_dir="$(cd "$(dirname "$db_path")" && pwd)"
   backup_dir="$db_dir/backups"
   mkdir -p "$backup_dir"
   backup_path="$backup_dir/${label}-pre-maintenance-$(date +%Y%m%d-%H%M%S).db"
+  escaped_path="${backup_path//\'/\'\'}"
 
-  sqlite3 "$db_path" ".backup '$backup_path'"
+  sqlite3 "$db_path" "PRAGMA busy_timeout=5000; VACUUM INTO '$escaped_path';"
   qc="$(sqlite3 "$db_path" 'PRAGMA quick_check;' 2>/dev/null || true)"
   if [[ "$qc" != "ok" ]]; then
     echo "[FAIL] $label quick_check failed: ${qc:-no output}" >&2

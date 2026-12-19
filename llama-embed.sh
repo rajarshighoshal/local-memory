@@ -19,6 +19,7 @@ REPO="${MEMORY_EMBED_REPO:-Qwen/Qwen3-Embedding-4B-GGUF:Q8_0}"
 LLAMA="${LLAMA_SERVER:-$(command -v llama-server || echo /opt/homebrew/bin/llama-server)}"
 LOG="${MEMORY_EMBED_LOG:-/tmp/llama-embed.log}"
 READY_TIMEOUT="${MEMORY_EMBED_READY_TIMEOUT:-40}"
+IDLE_SECS="${MEMORY_EMBED_IDLE_SECS:-300}"
 # Explicit model file override; if unset, resolved from the HF cache.
 MODEL_PATH="${MEMORY_EMBED_MODEL_PATH:-}"
 
@@ -182,18 +183,23 @@ start() {
   [ -x "$LLAMA" ] || { echo "llama-server not found ($LLAMA)" >&2; return 1; }
   resolve_model_path || return 1
   verify_model || return 1
-  echo "[$(date '+%H:%M:%S')] starting llama-server -m $MODEL_PATH (port $PORT)" >> "$LOG"
+  local sleep_args=()
+  if [[ "$IDLE_SECS" =~ ^[0-9]+$ ]] && (( IDLE_SECS > 0 )); then
+    sleep_args=(--sleep-idle-seconds "$IDLE_SECS")
+  fi
+  echo "[$(date '+%H:%M:%S')] starting llama-server -m $MODEL_PATH (port $PORT, idle=${IDLE_SECS}s)" >> "$LOG"
   nohup "$LLAMA" -m "$MODEL_PATH" --embedding --pooling last \
-    --host 127.0.0.1 --port "$PORT" -c 16384 -b 8192 -ub 2048 --parallel 8 \
+    --host 127.0.0.1 --port "$PORT" -c 8192 -b 2048 -ub 2048 --parallel 4 --cache-ram 0 \
+    "${sleep_args[@]}" \
     >>"$LOG" 2>&1 < /dev/null &
   disown 2>/dev/null || true
 }
 
 ensure() {
-  start
+  start || return 1
   local deadline=$((SECONDS + READY_TIMEOUT))
   until is_up; do
-    (( SECONDS >= deadline )) && { echo "embed server not ready in ${READY_TIMEOUT}s" >&2; return 0; }
+    (( SECONDS >= deadline )) && { echo "embed server not ready in ${READY_TIMEOUT}s" >&2; return 1; }
     sleep 1
   done
 }

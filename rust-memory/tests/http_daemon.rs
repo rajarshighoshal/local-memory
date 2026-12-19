@@ -26,6 +26,18 @@ impl Drop for ChildGuard {
 }
 
 #[derive(Clone)]
+struct NoRootClient;
+
+impl ClientHandler for NoRootClient {
+    fn get_info(&self) -> ClientInfo {
+        ClientInfo::new(
+            ClientCapabilities::default(),
+            Implementation::new("opencode-memory-no-roots-test", "1"),
+        )
+    }
+}
+
+#[derive(Clone)]
 struct RootClient {
     root: Root,
 }
@@ -151,8 +163,36 @@ async fn daemon_authenticates_resolves_project_root_and_reconnects() {
     connect_project(&endpoint, &project).await;
     assert!(project.join(".opencode-memory/project.db").is_file());
 
-    // A new Streamable HTTP session resolves the same root and reuses its DB.
-    connect_project(&endpoint, &project).await;
+    // A new Streamable HTTP session from a subdirectory anchors to the repo root
+    // (marked by `.git`) and reuses the same project DB.
+    std::fs::create_dir_all(project.join(".git")).expect("create .git marker");
+    let subdir = project.join("crates/subcrate");
+    std::fs::create_dir_all(&subdir).expect("create subdir");
+    connect_project(&endpoint, &subdir).await;
+    assert!(
+        !subdir.join(".opencode-memory/project.db").exists(),
+        "subdirectory root must anchor to enclosing repo root"
+    );
+
+    // A client advertising no `roots` capability fails immediately instead of hanging.
+    let start = std::time::Instant::now();
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(endpoint.as_str()).auth_header(TOKEN),
+    );
+    let no_root_client = NoRootClient
+        .serve(transport)
+        .await
+        .expect("connect no-root client");
+    let err = no_root_client
+        .call_tool(CallToolRequestParams::new("memory_health"))
+        .await
+        .expect_err("project tool call without roots capability must fail fast");
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "no-roots rejection took too long: {:?} ({err:?})",
+        start.elapsed()
+    );
+    no_root_client.cancel().await.expect("close no-root client");
 
     drop(guard);
     std::fs::remove_dir_all(&base).expect("remove test directory");

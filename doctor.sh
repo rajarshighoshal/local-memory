@@ -10,6 +10,7 @@ fail() { echo "[FAIL] $1" >&2; failures=$((failures + 1)); }
 
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:11434/health}"
 EMBEDDING_URL="${EMBEDDING_URL:-http://127.0.0.1:11434/v1/embeddings}"
+DAEMON_HEALTH_URL="${DAEMON_HEALTH_URL:-http://127.0.0.1:11435/health}"
 GLOBAL_DB="${GLOBAL_DB:-$HOME/.config/opencode/memory/global.db}"
 PROJECT_DB="${PROJECT_DB:-./.opencode-memory/project.db}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,7 +50,10 @@ if command -v curl >/dev/null 2>&1; then
     elif [[ -n "$resp" ]]; then pass "embedding endpoint up ($EMBEDDING_URL; dim check skipped — install jq/python3 to verify)"
     else warn "embedding endpoint up but embed request failed"; fi
   else
-    warn "embedding endpoint down ($HEALTH_URL) — the watchdog starts it when an agent runs"
+    warn "embedding endpoint idle ($HEALTH_URL) — opencode-memory lazy-starts it on demand"
+  fi
+  if curl -fsS -m 2 "$DAEMON_HEALTH_URL" >/dev/null 2>&1; then
+    pass "shared HTTP memory daemon healthy ($DAEMON_HEALTH_URL)"
   fi
 else
   warn "curl not found; skipped embedding probe"
@@ -77,12 +81,15 @@ check_db() {
 check_db global "$GLOBAL_DB"
 check_db project "$PROJECT_DB"
 
-# --- watchdog (macOS launchd only) ---
+# --- background services (macOS launchd) ---
 if [[ "$(uname)" == "Darwin" ]]; then
-  if launchctl list 2>/dev/null | grep -q llama-embed-watchdog; then
+  if launchctl list 2>/dev/null | grep -q "ai.opencode.memory-daemon"; then
+    pass "ai.opencode.memory-daemon launch agent loaded"
+  fi
+  if launchctl list 2>/dev/null | grep -q "llama-embed-watchdog"; then
     pass "llama-embed-watchdog launch agent loaded"
   else
-    warn "llama-embed-watchdog not loaded (launchctl load ~/Library/LaunchAgents/ai.opencode.llama-embed-watchdog.plist)"
+    pass "idle model management: built-in lazy-start + llama-server --sleep-idle-seconds (no polling watchdog needed)"
   fi
 fi
 

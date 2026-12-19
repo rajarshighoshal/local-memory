@@ -44,6 +44,13 @@ type GraphNode = (String, usize);
 /// `(source_hash, target_hash, similarity)` — an edge in a subgraph result.
 type GraphEdge = (String, String, f64);
 
+/// Existing row metadata read before a versioned supersede.
+pub struct ParentInfo {
+    pub tags: Vec<String>,
+    pub memory_type: Option<String>,
+    pub version: i64,
+}
+
 /// Escape LIKE metacharacters for use with `ESCAPE '\'`. Order matters:
 /// backslash first (so the escapes we add aren't re-escaped), then `%` and `_`.
 fn escape_like(value: &str) -> String {
@@ -808,36 +815,68 @@ impl Storage {
 
     /// Exact search (`mode: exact`): a case-insensitive substring match on content
     /// (`LIKE '%query%'`), NOT FTS5/BM25 (BM25 is only used by hybrid's fusion).
+    /// Honors tag (`any`/`all`) and date (`after`/`before`, fail-closed) filters.
     /// Filters soft-deleted rows ONLY — superseded live rows are intentionally
     /// surfaced. Relevance is fixed at 1.0, ORDER BY created_at DESC.
     pub fn search_fts(&self, query: &str, q: &SearchQuery) -> Result<Vec<SearchHit>> {
+        let after_ts = parse_bound("after", &q.after)?;
+        let before_ts = parse_bound("before", &q.before)?;
         if query.is_empty() {
             return Ok(Vec::new());
         }
         let conn = self.conn.lock().unwrap();
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+        params.push(rusqlite::types::Value::Text(escape_like(query)));
+
+        let mut tag_conditions = String::new();
+        if !q.tags.is_empty() {
+            let clauses: Vec<String> = q
+                .tags
+                .iter()
+                .map(|tag| {
+                    params.push(rusqlite::types::Value::Text(format!(
+                        "%,{},%",
+                        escape_like(&tag.trim().replace(' ', ""))
+                    )));
+                    "(',' || REPLACE(m.tags, ' ', '') || ',') LIKE ? ESCAPE '\\'".to_string()
+                })
+                .collect();
+            let joiner = if q.tag_match == TagMatch::All { " AND " } else { " OR " };
+            tag_conditions = format!(" AND ({})", clauses.join(joiner));
+        }
+
+        let mut time_conditions = String::new();
+        if let Some(ts) = after_ts {
+            time_conditions.push_str(" AND m.created_at >= ?");
+            params.push(rusqlite::types::Value::Real(ts));
+        }
+        if let Some(ts) = before_ts {
+            time_conditions.push_str(" AND m.created_at <= ?");
+            params.push(rusqlite::types::Value::Real(ts));
+        }
+        params.push(rusqlite::types::Value::Integer(q.limit as i64));
+
         // NOTE: exact search filters ONLY `deleted_at IS NULL` — unlike the
         // semantic path, it does NOT filter superseded rows, so superseded live
         // rows are surfaced too. Do not add a superseded_filter here.
-        let sql = "SELECT m.content_hash, m.content, m.tags, m.memory_type, m.metadata,
+        let sql = format!(
+            "SELECT m.content_hash, m.content, m.tags, m.memory_type, m.metadata,
                     m.created_at, m.updated_at, m.created_at_iso, m.updated_at_iso,
                     0.0 AS distance
              FROM memories m
              WHERE m.deleted_at IS NULL
-               AND LOWER(m.content) LIKE '%' || LOWER(?1) || '%' ESCAPE '\\'
+               AND LOWER(m.content) LIKE '%' || LOWER(?) || '%' ESCAPE '\\'{tag_conditions}{time_conditions}
              ORDER BY m.created_at DESC
-             LIMIT ?2".to_string();
+             LIMIT ?"
+        );
         let mut stmt = conn.prepare(&sql)?;
-        let pattern = escape_like(query);
-        let rows = stmt.query_map(
-            rusqlite::params![pattern, q.limit as i64],
-            |row| {
-                let mut hit = row_to_hit(row)?;
-                // Exact matches get a fixed relevance of 1.0.
-                hit.distance = 0.0;
-                hit.relevance_score = 1.0;
-                Ok(hit)
-            },
-        )?;
+        let rows = stmt.query_map(params_from_iter(params.iter()), |row| {
+            let mut hit = row_to_hit(row)?;
+            // Exact matches get a fixed relevance of 1.0.
+            hit.distance = 0.0;
+            hit.relevance_score = 1.0;
+            Ok(hit)
+        })?;
         let mut hits = Vec::new();
         for r in rows {
             hits.push(r?);
@@ -847,26 +886,59 @@ impl Storage {
 
     /// BM25 keyword search over the FTS5 trigram index (`memory_content_fts`) —
     /// the lexical arm of hybrid search. Phrase-quotes the query so arbitrary text
-    /// cannot be parsed as FTS5 MATCH operators. Trigram needs >= 3 chars; shorter
-    /// queries return empty. distance/relevance are placeholders — the caller fuses
-    /// by RANK, not score.
+    /// cannot be parsed as FTS5 MATCH operators, and applies the same tag/time/
+    /// superseded filters as the semantic arm so RRF fusion never leaks filtered-out
+    /// rows. Trigram needs >= 3 chars; shorter queries return empty.
     pub fn search_bm25(
         &self,
         query: &str,
+        q: &SearchQuery,
         k: usize,
-        include_superseded: bool,
     ) -> Result<Vec<SearchHit>> {
+        let after_ts = parse_bound("after", &q.after)?;
+        let before_ts = parse_bound("before", &q.before)?;
         let trimmed = query.trim();
         if trimmed.chars().count() < 3 {
             return Ok(Vec::new());
         }
         let conn = self.conn.lock().unwrap();
         let phrase = format!("\"{}\"", trimmed.replace('"', "\"\""));
-        let superseded_filter = if include_superseded {
+        let mut params: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Text(phrase)];
+
+        let superseded_filter = if q.include_superseded {
             ""
         } else {
             " AND (m.superseded_by IS NULL OR m.superseded_by = '')"
         };
+
+        let mut tag_conditions = String::new();
+        if !q.tags.is_empty() {
+            let clauses: Vec<String> = q
+                .tags
+                .iter()
+                .map(|tag| {
+                    params.push(rusqlite::types::Value::Text(format!(
+                        "%,{},%",
+                        escape_like(&tag.trim().replace(' ', ""))
+                    )));
+                    "(',' || REPLACE(m.tags, ' ', '') || ',') LIKE ? ESCAPE '\\'".to_string()
+                })
+                .collect();
+            let joiner = if q.tag_match == TagMatch::All { " AND " } else { " OR " };
+            tag_conditions = format!(" AND ({})", clauses.join(joiner));
+        }
+
+        let mut time_conditions = String::new();
+        if let Some(ts) = after_ts {
+            time_conditions.push_str(" AND m.created_at >= ?");
+            params.push(rusqlite::types::Value::Real(ts));
+        }
+        if let Some(ts) = before_ts {
+            time_conditions.push_str(" AND m.created_at <= ?");
+            params.push(rusqlite::types::Value::Real(ts));
+        }
+        params.push(rusqlite::types::Value::Integer(k as i64));
+
         let sql = format!(
             "SELECT m.content_hash, m.content, m.tags, m.memory_type, m.metadata,
                     m.created_at, m.updated_at, m.created_at_iso, m.updated_at_iso,
@@ -875,16 +947,14 @@ impl Storage {
              INNER JOIN (
                  SELECT rowid, rank
                  FROM memory_content_fts
-                 WHERE memory_content_fts MATCH ?1
-                 ORDER BY rank
-                 LIMIT ?2
+                 WHERE memory_content_fts MATCH ?
              ) f ON m.id = f.rowid
-             WHERE m.deleted_at IS NULL{superseded_filter}
-             ORDER BY f.rank"
+             WHERE m.deleted_at IS NULL{superseded_filter}{tag_conditions}{time_conditions}
+             ORDER BY f.rank
+             LIMIT ?"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows =
-            stmt.query_map(rusqlite::params![phrase, k as i64], |row| Ok(row_to_hit(row)))?;
+        let rows = stmt.query_map(params_from_iter(params.iter()), |row| Ok(row_to_hit(row)))?;
         let mut hits = Vec::new();
         for r in rows {
             hits.push(r??);
@@ -903,7 +973,7 @@ impl Storage {
         sem_q.limit = pool;
         let sem = self.search_semantic(&sem_q, query_embedding)?;
         let query = q.query.as_deref().unwrap_or("");
-        let bm = self.search_bm25(query, pool, q.include_superseded)?;
+        let bm = self.search_bm25(query, q, pool)?;
 
         const RRF_K: f64 = 60.0;
         let mut score: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
@@ -1229,28 +1299,80 @@ impl Storage {
         })
     }
 
-    /// Read a live memory's `(tags, memory_type)` for the versioned-update
-    /// carry-over (so a content-only new version keeps the parent's tags/type).
-    /// Returns `(vec![], None)` if the hash isn't a live row.
-    pub fn get_tags_type(&self, content_hash: &str) -> Result<(Vec<String>, Option<String>)> {
+    /// Read a live memory's `(tags, memory_type, version)` for versioned-update
+    /// validation and carry-over. Returns `None` if `content_hash` is not a live row.
+    pub fn get_parent_info(&self, content_hash: &str) -> Result<Option<ParentInfo>> {
         let conn = self.conn.lock().unwrap();
         let row = conn
             .query_row(
-                "SELECT tags, memory_type FROM memories WHERE content_hash = ?1 AND deleted_at IS NULL",
+                "SELECT tags, memory_type, COALESCE(version, 1) \
+                 FROM memories WHERE content_hash = ?1 AND deleted_at IS NULL",
                 [content_hash],
-                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
             )
             .optional()?;
-        Ok(match row {
-            Some((tags, mt)) => (tags.as_deref().map(tags_from_csv).unwrap_or_default(), mt),
+        Ok(row.map(|(tags, memory_type, version)| ParentInfo {
+            tags: tags.as_deref().map(tags_from_csv).unwrap_or_default(),
+            memory_type,
+            version,
+        }))
+    }
+
+    /// Read a live memory's `(tags, memory_type)` (compat helper).
+    #[cfg(test)]
+    pub fn get_tags_type(&self, content_hash: &str) -> Result<(Vec<String>, Option<String>)> {
+        Ok(match self.get_parent_info(content_hash)? {
+            Some(p) => (p.tags, p.memory_type),
             None => (Vec::new(), None),
         })
     }
 
+    /// Atomically mark `old_hash` superseded by `new_hash` and stamp `parent_id` +
+    /// `version` on `new_hash`. Rejects self-supersession (`old_hash == new_hash`)
+    /// so a memory can never hide itself from default searches.
+    pub fn supersede(&self, old_hash: &str, new_hash: &str, new_version: i64) -> Result<()> {
+        if old_hash == new_hash {
+            return Err(MemoryError::InvalidArg(
+                "cannot supersede a memory with itself".into(),
+            ));
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let now = now_epoch();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE memories SET superseded_by = ?1, updated_at = ?2, updated_at_iso = ?3
+             WHERE content_hash = ?4 AND deleted_at IS NULL",
+            rusqlite::params![new_hash, now, epoch_to_iso(now), old_hash],
+        )?;
+        if changed == 0 {
+            return Err(MemoryError::NotFound(format!(
+                "Memory with hash {old_hash} not found"
+            )));
+        }
+        tx.execute(
+            "UPDATE memories SET parent_id = ?1, version = ?2
+             WHERE content_hash = ?3 AND deleted_at IS NULL",
+            rusqlite::params![old_hash, new_version, new_hash],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Mark a memory superseded by another (sets the `superseded_by` COLUMN that
-    /// every search path filters on). Called by the tool-layer versioned update
-    /// after it inserts the new row. No-op if `old_hash` isn't a live row.
+    /// every search path filters on). Rejects self-supersession.
+    #[cfg(test)]
     pub fn mark_superseded(&self, old_hash: &str, new_hash: &str) -> Result<()> {
+        if old_hash == new_hash {
+            return Err(MemoryError::InvalidArg(
+                "cannot supersede a memory with itself".into(),
+            ));
+        }
         let conn = self.conn.lock().unwrap();
         let now = now_epoch();
         conn.execute(
@@ -1303,6 +1425,11 @@ impl Storage {
         let obj = updates.as_object().ok_or_else(|| {
             MemoryError::InvalidArg("updates must be a dictionary".into())
         })?;
+        if obj.contains_key("content") {
+            return Err(MemoryError::InvalidArg(
+                "updating 'content' requires versioned=true so the embedding is regenerated and supersession history is preserved".into(),
+            ));
+        }
 
         // Apply updates.
         let mut new_tags = cur_tags;
@@ -2553,5 +2680,89 @@ mod tests {
         for sfx in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{sfx}", path.display()));
         }
+    }
+
+    #[test]
+    fn search_exact_honors_tag_and_time_filters() {
+        let s = open_test_storage();
+        store_mem(&s, "shared needle alpha", 1, &["keep", "v1"], None);
+        store_mem(&s, "shared needle beta", 2, &["drop"], None);
+
+        let mut q = sq("shared needle", SearchMode::Exact, 10);
+        q.tags = vec!["keep".to_string(), "v1".to_string()];
+        q.tag_match = TagMatch::All;
+        let hits = s.search(&q, None).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].memory.content, "shared needle alpha");
+
+        // Future `after` filters out everything.
+        q.after = Some("9999-01-01".to_string());
+        assert!(s.search(&q, None).unwrap().is_empty());
+
+        // Invalid date bound fails closed.
+        q.after = Some("not-a-date".to_string());
+        assert!(matches!(
+            s.search(&q, None).unwrap_err(),
+            MemoryError::InvalidArg(_)
+        ));
+    }
+
+    #[test]
+    fn search_hybrid_does_not_leak_unfiltered_bm25_hits() {
+        let s = open_test_storage();
+        store_mem(&s, " pivotscale readiness stall fix ", 1, &["allowed"], None);
+        store_mem(&s, " pivotscale readiness stall bug ", 2, &["forbidden"], None);
+
+        let mut q = sq("pivotscale readiness", SearchMode::Hybrid, 10);
+        q.tags = vec!["allowed".to_string()];
+        let hits = s.search(&q, Some(&seeded_embed(2))).unwrap();
+        assert_eq!(hits.len(), 1, "BM25 arm must not leak rows violating tag filter");
+        assert_eq!(hits[0].memory.tags, vec!["allowed".to_string()]);
+
+        // Future `after` bound must filter both KNN and BM25 arms.
+        q.after = Some("9999-01-01".to_string());
+        assert!(s.search(&q, Some(&seeded_embed(1))).unwrap().is_empty());
+    }
+
+    #[test]
+    fn update_rejects_content_without_versioned() {
+        let s = open_test_storage();
+        let h = store_mem(&s, "original fact", 1, &["arch"], None);
+        let err = s
+            .update(&h, &serde_json::json!({"content": "mutated fact"}), false)
+            .unwrap_err();
+        assert!(matches!(err, MemoryError::InvalidArg(_)));
+    }
+
+    #[test]
+    fn supersede_rejects_self_and_records_lineage() {
+        let s = open_test_storage();
+        let v1 = store_mem(&s, "fact v1", 1, &["arch"], Some("decision"));
+        // Self-supersession must fail so a memory never hides itself.
+        assert!(matches!(
+            s.supersede(&v1, &v1, 2).unwrap_err(),
+            MemoryError::InvalidArg(_)
+        ));
+        // Nonexistent parent must fail with NotFound.
+        let v2 = store_mem(&s, "fact v2", 2, &["arch"], Some("decision"));
+        assert!(matches!(
+            s.supersede("missing_parent_hash", &v2, 2).unwrap_err(),
+            MemoryError::NotFound(_)
+        ));
+        // Valid supersede marks v1.superseded_by = v2 and stamps v2.parent_id/version.
+        s.supersede(&v1, &v2, 2).unwrap();
+        let ver2 = s.get_parent_info(&v2).unwrap().expect("v2 live").version;
+        assert_eq!(ver2, 2);
+        let conn = s.conn.lock().unwrap();
+        let (sup_by, parent_id): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT (SELECT superseded_by FROM memories WHERE content_hash = ?1), \
+                        (SELECT parent_id FROM memories WHERE content_hash = ?2)",
+                rusqlite::params![v1, v2],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sup_by.as_deref(), Some(v2.as_str()));
+        assert_eq!(parent_id.as_deref(), Some(v1.as_str()));
     }
 }

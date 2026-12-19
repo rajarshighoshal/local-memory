@@ -41,6 +41,7 @@ pub fn test_config(scope: Scope) -> Config {
             llama_server: None,
             embed_repo: crate::config::DEFAULT_EMBED_REPO.to_string(),
             embed_port: crate::config::DEFAULT_EMBED_PORT,
+            idle_sleep_secs: crate::config::DEFAULT_EMBED_IDLE_SECS,
             ready_timeout_secs: 40,
             timeout_secs: 30,
             batch_size: 32,

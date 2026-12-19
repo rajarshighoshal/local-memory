@@ -79,7 +79,7 @@ impl Drop for QueryTimer {
 // Tool argument structs (JSON-Schema derived via schemars).
 // ---------------------------------------------------------------------------
 
-/// Metadata sub-object accepted by `memory_store` (this is where tags + type live).
+/// Metadata sub-object accepted by `memory_store` (tags + type + any extra keys).
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct StoreMetadata {
     /// Tags. Accepts an array of strings OR a comma-separated string.
@@ -88,6 +88,9 @@ pub struct StoreMetadata {
     /// Memory type (observation, insight, decision, ...).
     #[serde(rename = "type", default)]
     pub mem_type: Option<String>,
+    /// Arbitrary extra caller metadata keys, preserved alongside provenance.
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// `memory_store` args. Only `content` is required.
@@ -244,14 +247,27 @@ impl MemoryServer {
         Self::tool_router().list_all()
     }
 
-    /// Build the capability response shared by stdio and HTTP transports.
-    pub fn server_info() -> ServerInfo {
+    /// Build the capability response shared by stdio and HTTP transports,
+    /// tailored with concise automatic recall/store instructions per scope.
+    pub fn server_info_for(scope: crate::config::Scope) -> ServerInfo {
         let mut info = ServerInfo::default();
         info.protocol_version = ProtocolVersion::V_2024_11_05;
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.server_info =
             Implementation::new(crate::config::SERVER_NAME, env!("CARGO_PKG_VERSION"));
-        info.instructions = Some("Self-owned Rust memory MCP server over sqlite-vec".to_string());
+        let instructions = match scope {
+            crate::config::Scope::Global => concat!(
+                "Persistent cross-project user memory (SQLite + sqlite-vec). ",
+                "Proactively call `memory_search` (mode='hybrid' for technical terms, 'semantic' for concepts, limit=5) when user preferences, communication style, or cross-project lessons apply. ",
+                "Store durable user preferences and reusable engineering insights atomically (`metadata: {tags, type}`), updating or superseding near-duplicates rather than adding duplicates. Never store secrets."
+            ),
+            crate::config::Scope::Project => concat!(
+                "Persistent repository-scoped memory anchored to this project root (SQLite + sqlite-vec). ",
+                "Proactively call `memory_search` (mode='hybrid' for identifiers/configs, 'semantic' for concepts, limit=5) before non-trivial architecture, debugging, or experiment tasks. ",
+                "Store verified decisions, confirmed root causes, conventions, and benchmark outcomes atomically (`metadata: {tags, type}`); use `memory_update` with `versioned: true` when facts change. Never store secrets."
+            ),
+        };
+        info.instructions = Some(instructions.to_string());
         info
     }
 
@@ -288,12 +304,13 @@ impl MemoryServer {
         // Empty tags collapse to ["untagged"]. Tags are normalize_tags()'d
         // (lowercase + trim + comma->hyphen + dedup) before they are joined into
         // the comma-separated string persisted in the DB.
-        let (raw_tags, mem_type) = match &args.metadata {
+        let (raw_tags, mem_type, extra_meta) = match &args.metadata {
             Some(md) => (
                 md.tags.clone().into_vec(),
                 md.mem_type.clone().or_else(|| Some("note".to_string())),
+                md.extra.clone(),
             ),
-            None => (Vec::new(), Some("note".to_string())),
+            None => (Vec::new(), Some("note".to_string()), serde_json::Map::new()),
         };
         let mut tags = normalize_tags(&raw_tags);
         if tags.is_empty() {
@@ -310,13 +327,20 @@ impl MemoryServer {
             }
         };
 
+        let mut merged_meta = extra_meta;
+        if let serde_json::Value::Object(prov) = self.provenance_metadata() {
+            for (k, v) in prov {
+                merged_meta.insert(k, v);
+            }
+        }
+
         let store_args = StorageStoreArgs {
             content: args.content.clone(),
             tags,
             memory_type: mem_type,
             // metadata: tags/type are not duplicated here — they have dedicated
-            // columns and are stripped before this blob is persisted.
-            metadata: self.provenance_metadata(),
+            // columns; custom caller keys + embedding provenance are preserved.
+            metadata: serde_json::Value::Object(merged_meta),
             conversation_id: args.conversation_id.clone(),
         };
 
@@ -549,6 +573,11 @@ impl MemoryServer {
         }
 
         // Non-versioned in-place metadata/tags/type update.
+        if updates_obj.contains_key("content") {
+            return Ok(text_result(
+                "Error: updating 'content' requires versioned=true so the embedding is regenerated and supersession history is preserved.".to_string(),
+            ));
+        }
         match self.storage.update(&args.content_hash, &args.updates, false) {
             Ok(message) => Ok(text_result(format!(
                 "Successfully updated memory metadata. {message}"
@@ -559,11 +588,10 @@ impl MemoryServer {
         }
     }
 
-    /// Versioned supersede: embed + store the new content (dedup-skipped), then set
-    /// the old row's `superseded_by` COLUMN to the new hash — the column every
-    /// search path filters on, so the old version stops surfacing under the default
-    /// `include_superseded:false`. Tags/type carry over from the parent unless
-    /// explicitly overridden; an optional `reason` is stamped into metadata.
+    /// Versioned supersede: verify the parent exists and content actually changed,
+    /// embed + store the new content, then link `parent_id`/`version` and set the
+    /// old row's `superseded_by` COLUMN to the new hash — the column every search
+    /// path filters on, so the old version stops surfacing under default searches.
     async fn versioned_update(
         &self,
         content_hash: &str,
@@ -572,6 +600,22 @@ impl MemoryServer {
         new_type: Option<String>,
         reason: Option<String>,
     ) -> CallToolResult {
+        let parent = match self.storage.get_parent_info(content_hash) {
+            Ok(Some(info)) => info,
+            Ok(None) => {
+                return text_result(format!(
+                    "Failed versioned update: Memory with hash {content_hash} not found"
+                ));
+            }
+            Err(e) => return text_result(format!("Failed versioned update: {e}")),
+        };
+
+        if crate::hashing::content_hash(new_content) == content_hash {
+            return text_result(format!(
+                "Error: versioned update content matches existing memory hash {content_hash}; use versioned=false to update tags or metadata."
+            ));
+        }
+
         let embedding = match self.embed.embed_one(new_content).await {
             Ok(e) => e,
             Err(e) => {
@@ -581,28 +625,25 @@ impl MemoryServer {
 
         // Carry over the parent's tags/type when not explicitly supplied. A present-
         // but-empty `tags: []` is Some(vec![]) and correctly means "clear tags".
-        let (parent_tags, parent_type) = self
-            .storage
-            .get_tags_type(content_hash)
-            .unwrap_or_default();
         let store_args = StorageStoreArgs {
             content: new_content.to_string(),
-            tags: new_tags.unwrap_or(parent_tags),
-            memory_type: new_type.or(parent_type),
+            tags: new_tags.unwrap_or(parent.tags),
+            memory_type: new_type.or(parent.memory_type),
             metadata: self.provenance_metadata(),
             conversation_id: Some("versioned".to_string()), // skip semantic dedup
         };
         let new_hash = match self.storage.store(&store_args, &embedding) {
             Ok(StoreOutcome::Stored { content_hash }) => content_hash,
             Ok(StoreOutcome::Duplicate { content_hash }) => content_hash,
-            // conversation_id is set above, so semantic dedup is skipped and this
-            // arm is unreachable in practice; treat the near-dup hash as the result.
             Ok(StoreOutcome::SemanticDuplicate { existing_hash }) => existing_hash,
             Err(e) => return text_result(format!("Failed versioned update: {e}")),
         };
 
-        // Set the superseded_by COLUMN on the old row (what search filters on).
-        if let Err(e) = self.storage.mark_superseded(content_hash, &new_hash) {
+        // Link parent_id/version on the new row and mark superseded_by on the old row.
+        if let Err(e) = self
+            .storage
+            .supersede(content_hash, &new_hash, parent.version + 1)
+        {
             return text_result(format!("Failed versioned update: {e}"));
         }
         // Optional human-facing evolution reason lives in the old row's metadata.
@@ -846,9 +887,9 @@ impl MemoryServer {
 
 #[tool_handler]
 impl ServerHandler for MemoryServer {
-    /// Advertise the server name (`"memory"`) the opencode client expects, so
-    /// capability negotiation succeeds.
+    /// Advertise the server name (`"memory"`) the opencode client expects, with
+    /// scope-tailored automatic recall/store instructions.
     fn get_info(&self) -> ServerInfo {
-        Self::server_info()
+        Self::server_info_for(self.config.scope)
     }
 }

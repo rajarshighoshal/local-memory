@@ -16,8 +16,8 @@ SCRIPT_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
 EMBED="$SCRIPT_DIR/llama-embed.sh"
 LOG="${LOG:-/tmp/llama-embed-watchdog.log}"
 
-AGENT_CLIS=(opencode claude claude-code codex codex-cli)
-AGENT_DESKTOP_PATTERNS=('/Applications/Claude\.app/' '/Applications/Codex\.app/' '/Applications/ChatGPT\.app/')
+AGENT_CLIS=(opencode claude claude-code codex codex-cli omp agy gemini kimi)
+AGENT_DESKTOP_PATTERNS=('/Applications/Claude\.app/' '/Applications/Codex\.app/' '/Applications/ChatGPT\.app/' '/Applications/Antigravity\.app/' '/Applications/Cursor\.app/')
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG"; }
 

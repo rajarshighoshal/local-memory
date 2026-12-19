@@ -12,9 +12,10 @@ existing memory DB with **no data migration**.
   `http://127.0.0.1:11434/v1/embeddings` (Qwen3-Embedding-4B Q8).
 - Toolchain: cargo/rustc 1.96, Apple clang 21 (for the static sqlite-vec.c compile).
 
-**Status: `cargo check` is GREEN (exit 0, zero warnings).** All module
-interfaces/types compile; handler bodies are `todo!()` stubs. This is a minimal
-compiling skeleton, not an implementation.
+**Status: Shipped (`v0.2.0`).** Full implementation supporting both `stdio`
+(`opencode-memory <global|project>`) and the shared authenticated loopback
+Streamable HTTP daemon (`opencode-memory serve`), self-maintenance, association
+graph consolidation, and opt-in salience eviction.
 
 ---
 

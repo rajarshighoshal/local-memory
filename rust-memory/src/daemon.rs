@@ -225,26 +225,41 @@ impl ProjectServers {
     }
 
     fn server_for(&self, root: &Path) -> Result<Arc<MemoryServer>, McpError> {
+        // Anchor subdirectory roots to the enclosing git/project root so HTTP
+        // `/mcp/project` resolves the exact same `.opencode-memory/project.db`
+        // as `opencode-memory project` over stdio.
+        let anchored = Config::find_project_root(root);
         let mut servers = self
             .servers
             .lock()
             .map_err(|_| McpError::internal_error("project memory cache lock poisoned", None))?;
-        if let Some(server) = servers.get(root) {
+        if let Some(server) = servers.get(&anchored) {
             return Ok(Arc::clone(server));
         }
         let mut cfg = self.template.clone();
         cfg.scope = Scope::Project;
-        cfg.db_path = root.join(".opencode-memory/project.db");
+        cfg.db_path = anchored.join(".opencode-memory/project.db");
         let server = Arc::new(
             open_memory_server(cfg, Arc::clone(&self.embed)).map_err(|e| {
                 McpError::internal_error(
-                    format!("open project memory for {}: {e}", root.display()),
+                    format!("open project memory for {}: {e}", anchored.display()),
                     None,
                 )
             })?,
         );
-        servers.insert(root.to_path_buf(), Arc::clone(&server));
+        servers.insert(anchored, Arc::clone(&server));
         Ok(server)
+    }
+
+    fn opened_db_paths(&self) -> Vec<PathBuf> {
+        self.servers
+            .lock()
+            .map(|m| {
+                m.keys()
+                    .map(|root| root.join(".opencode-memory/project.db"))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -265,11 +280,36 @@ impl ProjectMemoryServer {
         &self,
         context: &RequestContext<RoleServer>,
     ) -> Result<Arc<MemoryServer>, McpError> {
+        {
+            let selected_root = self.selected_root.read().await;
+            if let Some(root) = selected_root.as_ref() {
+                return self.projects.server_for(root);
+            }
+        }
         let mut selected_root = self.selected_root.write().await;
         if let Some(root) = selected_root.as_ref() {
             return self.projects.server_for(root);
         }
-        let roots = context.peer.list_roots().await.map_err(|e| {
+        if let Some(info) = context.peer.peer_info() {
+            if info.capabilities.roots.is_none() {
+                return Err(McpError::invalid_params(
+                    "project memory over HTTP requires an MCP client advertising `roots` capability (or use `opencode-memory project` over stdio)",
+                    None,
+                ));
+            }
+        }
+        let roots = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            context.peer.list_roots(),
+        )
+        .await
+        .map_err(|_| {
+            McpError::invalid_params(
+                "timed out after 5s waiting for client MCP `roots/list` response; ensure client answers server requests over Streamable HTTP or use `opencode-memory project` over stdio",
+                None,
+            )
+        })?
+        .map_err(|e| {
             McpError::invalid_params(
                 format!("project memory requires one client MCP root: {e}"),
                 None,
@@ -320,7 +360,7 @@ fn project_root_from_roots(roots: &[Root]) -> Result<PathBuf, McpError> {
 
 impl ServerHandler for ProjectMemoryServer {
     fn get_info(&self) -> ServerInfo {
-        MemoryServer::server_info()
+        MemoryServer::server_info_for(Scope::Project)
     }
 
     async fn call_tool(
@@ -365,12 +405,36 @@ pub async fn serve(options: ServeOptions) -> anyhow::Result<()> {
     register_vec_extension()?;
 
     let global_cfg = Config::from_env(Scope::Global)?;
-    let project_template = Config::from_env(Scope::Project)?;
+    let global_db_path = global_cfg.db_path.clone();
+    let mut project_template = global_cfg.clone();
+    project_template.scope = Scope::Project;
     let embed = Arc::new(EmbedClient::new(global_cfg.embed.clone())?);
     let global_server = open_memory_server(global_cfg, Arc::clone(&embed))?;
     let projects = Arc::new(ProjectServers::new(embed, project_template));
 
     let cancellation = CancellationToken::new();
+
+    // Long-lived daemon periodic maintenance: check weekly stamps every 6 hours so
+    // backups, quick_check/optimize, graph consolidation, and opt-in eviction keep
+    // running on a 24/7 daemon without requiring restarts.
+    {
+        let cancel = cancellation.child_token();
+        let projects_for_maint = Arc::clone(&projects);
+        tokio::spawn(async move {
+            let period = std::time::Duration::from_secs(6 * 3600);
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep(period) => {
+                        maintenance::spawn(global_db_path.clone());
+                        for db_path in projects_for_maint.opened_db_paths() {
+                            maintenance::spawn(db_path);
+                        }
+                    }
+                }
+            }
+        });
+    }
     let global_service: StreamableHttpService<MemoryServer, LocalSessionManager> =
         StreamableHttpService::new(
             move || Ok(global_server.clone()),

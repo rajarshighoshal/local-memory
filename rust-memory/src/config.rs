@@ -27,6 +27,11 @@ pub const DEFAULT_EMBED_REPO: &str = "Qwen/Qwen3-Embedding-4B-GGUF:Q8_0";
 /// starts. Override with `MEMORY_EMBED_PORT` (also parsed from the embedding URL).
 pub const DEFAULT_EMBED_PORT: u16 = 11434;
 
+/// Default idle seconds after which `llama-server` puts the loaded GGUF model
+/// to sleep (unloading weights/KV buffers from RAM/VRAM until the next embed).
+/// Set `MEMORY_EMBED_IDLE_SECS=0` (or `-1`) to keep the model permanently warm.
+pub const DEFAULT_EMBED_IDLE_SECS: i64 = 300;
+
 /// Upper bound sqlite-vec enforces on the `k` of a KNN query.
 pub const MAX_KNN_K: usize = 4096;
 
@@ -79,6 +84,10 @@ pub struct EmbedConfig {
     /// Port the local embedding server listens on (built-in start + `/health`
     /// polling). `MEMORY_EMBED_PORT`, else parsed from `url`, else [`DEFAULT_EMBED_PORT`].
     pub embed_port: u16,
+    /// Idle seconds before `llama-server` enters sleeping state and unloads the
+    /// model (`--sleep-idle-seconds`). `MEMORY_EMBED_IDLE_SECS`, default 300s;
+    /// `<= 0` disables idle sleep.
+    pub idle_sleep_secs: i64,
     /// How long to poll `/health` after a built-in start before giving up and
     /// retrying the request anyway. `MEMORY_EMBED_READY_TIMEOUT`, default 40s.
     pub ready_timeout_secs: u64,
@@ -94,8 +103,7 @@ pub struct EmbedConfig {
 /// Fully resolved configuration for one server process.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Retained for context/telemetry; the DB path is derived from it at construction.
-    #[allow(dead_code)]
+    /// Scope of this server process (`Global` or `Project`).
     pub scope: Scope,
     /// Absolute path to the sqlite-vec DB for this scope (`MCP_MEMORY_SQLITE_PATH`).
     pub db_path: PathBuf,
@@ -185,6 +193,10 @@ impl Config {
             .filter(|p| *p > 0)
             .or_else(|| parse_port_from_url(&url))
             .unwrap_or(DEFAULT_EMBED_PORT);
+        let idle_sleep_secs = std::env::var("MEMORY_EMBED_IDLE_SECS")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(DEFAULT_EMBED_IDLE_SECS);
         let ready_timeout_secs = std::env::var("MEMORY_EMBED_READY_TIMEOUT")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
@@ -203,6 +215,7 @@ impl Config {
                 llama_server,
                 embed_repo,
                 embed_port,
+                idle_sleep_secs,
                 ready_timeout_secs,
                 timeout_secs,
                 batch_size: 32,

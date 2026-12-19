@@ -24,10 +24,21 @@ while [ -L "$_src" ]; do
   [[ "$_src" != /* ]] && _src="$_dir/$_src"
 done
 script_dir="$(cd -P "$(dirname "$_src")" && pwd)"
-rust_bin="$script_dir/rust-memory/target/release/opencode-memory"
-[[ -x "$rust_bin" ]] || rust_bin="$(command -v opencode-memory || echo "$rust_bin")"
+rust_bin=""
+for candidate in \
+  "${OPENCODE_MEMORY_BIN:-}" \
+  "$HOME/.local/bin/opencode-memory" \
+  "$script_dir/../../opencode-memory/rust-memory/target/release/opencode-memory" \
+  "$script_dir/rust-memory/target/release/opencode-memory"
+do
+  if [[ -n "$candidate" && -x "$candidate" ]]; then
+    rust_bin="$candidate"
+    break
+  fi
+done
+[[ -n "$rust_bin" ]] || rust_bin="$(command -v opencode-memory || true)"
 
-if [[ ! -x "$rust_bin" ]]; then
+if [[ -z "$rust_bin" || ! -x "$rust_bin" ]]; then
   echo "opencode-memory not found. Build it:" >&2
   echo "  ( cd \"$script_dir/rust-memory\" && cargo build --release )" >&2
   echo "or install it:  cargo install opencode-memory" >&2

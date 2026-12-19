@@ -14,3 +14,7 @@
 *.db
 *.db-wal
 *.db-shm
+
+# paid marketplace companion skill & local IDE caches — keep out of public repo
+/agensi/
+/.serena/

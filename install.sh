@@ -90,6 +90,11 @@ echo "==> Building the Rust MCP server"
 ( cd "$SCRIPT_DIR/rust-memory" && cargo build --release --quiet )
 [ -x "$RUST_BIN" ] || { echo "ERROR: build did not produce $RUST_BIN" >&2; exit 1; }
 echo "    ✓ $RUST_BIN"
+if [ -d "$HOME/.local/bin" ]; then
+  install -m 755 "$RUST_BIN" "$HOME/.local/bin/opencode-memory"
+  MEMORY_BIN="$HOME/.local/bin/opencode-memory"
+  echo "    ✓ installed to $MEMORY_BIN"
+fi
 
 # ---------------------------------------------------------------------------
 # 3. Activate the pre-push gate (only meaningful inside a git checkout)
@@ -106,7 +111,9 @@ fi
 echo "==> Pre-warming embedding model ($EMBEDDING_MODEL)"
 chmod +x "$SCRIPT_DIR/llama-embed.sh" "$SCRIPT_DIR/memory-mcp" \
          "$SCRIPT_DIR/llama-embed-watchdog.sh" "$SCRIPT_DIR/doctor.sh" \
-         "$SCRIPT_DIR/backup-memory.sh" "$SCRIPT_DIR/maintain-memory.sh"
+         "$SCRIPT_DIR/backup-memory.sh" "$SCRIPT_DIR/maintain-memory.sh" \
+         "$SCRIPT_DIR/embed-suspend.sh" "$SCRIPT_DIR/embed-resume.sh" \
+         "$SCRIPT_DIR/wire-memory-mcp.sh"
 # `prefetch` downloads via `hf download` (sha256-verified, atomic) — NOT
 # llama.cpp's -hf downloader, which does a network validation call on every
 # start and can corrupt the cached file. If the model is already cached and
@@ -132,14 +139,13 @@ mkdir -p "$GLOBAL_DIR"
 echo "==> Created $GLOBAL_DIR"
 
 # ---------------------------------------------------------------------------
-# 6. Watchdog (OPTIONAL) — the binary already lazy-starts the embedding server on
-#    demand; the watchdog only adds stop-when-idle so the model isn't resident
-#    between sessions. macOS uses launchd; elsewhere wire llama-embed-watchdog.sh
-#    into your own supervisor / systemd unit (or just let the binary start it).
+# 6. Idle embedding unload — handled natively by `llama-server --sleep-idle-seconds 300`
+#    (MEMORY_EMBED_IDLE_SECS). The legacy process-polling launchd watchdog is
+#    opt-in via INSTALL_WATCHDOG=true only if explicitly wanted.
 # ---------------------------------------------------------------------------
 WATCHDOG_SCRIPT="$SCRIPT_DIR/llama-embed-watchdog.sh"
-if [ "$(uname)" = "Darwin" ]; then
-  echo "==> Installing llama-embed watchdog (launchd)"
+if [ "${INSTALL_WATCHDOG:-false}" = "true" ] && [ "$(uname)" = "Darwin" ]; then
+  echo "==> Installing optional llama-embed watchdog (launchd)"
   LAUNCH_AGENTS_DIR="$HOME/Library/LaunchAgents"
   PLIST_PATH="$LAUNCH_AGENTS_DIR/ai.opencode.llama-embed-watchdog.plist"
   mkdir -p "$LAUNCH_AGENTS_DIR"
@@ -165,8 +171,7 @@ EOF
   launchctl load "$PLIST_PATH"
   echo "    ✓ watchdog loaded ($PLIST_PATH)"
 else
-  echo "==> Non-macOS: start the embedding server with '$SCRIPT_DIR/llama-embed.sh ensure'"
-  echo "    or run '$WATCHDOG_SCRIPT' under your own supervisor (it lazy-starts/stops llama.cpp)."
+  echo "==> Idle model unload active via llama-server --sleep-idle-seconds ${MEMORY_EMBED_IDLE_SECS:-300} (no polling watchdog needed)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -219,5 +224,6 @@ sed -e "s|{{MEMORY_BIN}}|$MB|g" \
     "$SCRIPT_DIR/configs/codex-config-snippet.toml"
 
 echo
-echo "VERIFY:  ./doctor.sh   (then launch any CLI and ask it to list MCP tools)"
+echo "AUTO-WIRE ALL INSTALLED ASSISTANTS:  ./wire-memory-mcp.sh"
+echo "VERIFY:                              ./doctor.sh"
 echo "Done."

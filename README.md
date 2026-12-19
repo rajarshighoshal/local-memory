@@ -173,16 +173,18 @@ The whole server is **one self-contained binary** — it anchors project memory,
         opencode   Claude Code   Codex
 ```
 
-The binary lazy-starts `llama-server` the first time it needs to embed, so nothing is resident until you actually use it. *Optionally*, a launchd watchdog (macOS) adds the reverse — stopping the embedding server when no agent CLI is running — so the model isn't resident between sessions either.
+The binary lazy-starts `llama-server` the first time it needs to embed and passes `--sleep-idle-seconds 300` (`MEMORY_EMBED_IDLE_SECS`, default 5 min), so nothing is resident until you use it and the ~4.3 GB embedding model automatically unloads after 5 minutes of inactivity.
 
 ## Project layout
 
 | Path | Purpose |
 |---|---|
 | `rust-memory/` | the self-contained Rust MCP server crate (+ `DESIGN.md`) |
+| `wire-memory-mcp.sh` | idempotently wires `opencode-memory` into all installed coding assistants |
 | `memory-mcp` | optional thin compat shim (the binary needs no wrapper; older configs that point here still work) |
-| `llama-embed.sh`, `llama-embed-watchdog.sh` | optional helpers to start / stop-when-idle the embedding server (the binary lazy-starts it on its own) |
-| `doctor.sh` | health check (binaries, endpoint, DB integrity, graph) |
+| `llama-embed.sh`, `embed-suspend.sh`, `embed-resume.sh` | helpers to manage or temporarily suspend the local embedding server |
+| `llama-embed-watchdog.sh` | legacy process-polling idle watchdog (superseded by `--sleep-idle-seconds`) |
+| `doctor.sh` | health check (binaries, endpoints, daemon, DB integrity, graph) |
 | `backup-memory.sh`, `maintain-memory.sh` | manual SQLite backup / maintenance (the binary also does this weekly) |
 | `install.sh`, `configs/` | setup + per-CLI config templates |
 | `.githooks/pre-push`, `.github/workflows/ci.yml` | build/test/clippy gates |

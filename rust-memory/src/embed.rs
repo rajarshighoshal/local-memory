@@ -370,8 +370,25 @@ impl EmbedClient {
             }
         }
 
-        cmd.args(["-c", "16384", "-b", "8192", "-ub", "2048", "--parallel", "8"])
-            .stdin(Stdio::null())
+        // -b 2048 == -ub 2048 avoids llama-server's embedding batch>ubatch clamp
+        // warning; --cache-ram 0 disables the unused 8 GiB causal prompt cache.
+        cmd.args([
+            "-c",
+            "8192",
+            "-b",
+            "2048",
+            "-ub",
+            "2048",
+            "--parallel",
+            "4",
+            "--cache-ram",
+            "0",
+        ]);
+        if self.cfg.idle_sleep_secs > 0 {
+            cmd.arg("--sleep-idle-seconds")
+                .arg(self.cfg.idle_sleep_secs.to_string());
+        }
+        cmd.stdin(Stdio::null())
             .stdout(out)
             .stderr(err);
 
