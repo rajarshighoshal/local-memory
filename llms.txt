@@ -1,34 +1,32 @@
 # local-memory
 
-> Offline, local-first persistent semantic memory MCP server for AI coding agents (Claude Code, Codex CLI, Google Antigravity, Gemini CLI, Cursor, Claude Desktop, oh-my-pi, Kimi CLI, opencode). Single statically-linked Rust binary over SQLite + sqlite-vec + FTS5 + local llama.cpp embeddings. Zero cloud dependencies and zero outbound network calls after model download. Formerly published as `opencode-memory` (backward-compatible with `.opencode-memory/` and `~/.config/opencode/memory/`).
+> Persistent local semantic memory MCP server for AI coding agents (Claude Code, Codex CLI, Google Antigravity, Gemini CLI, Cursor, Windsurf, oh-my-pi, Kimi CLI, opencode, Claude Desktop). Single static Rust binary over SQLite + sqlite-vec + FTS5 + local llama.cpp embeddings. Zero cloud dependencies and zero outbound network calls after initial GGUF download. Formerly published as `opencode-memory` (automatically opens existing `.opencode-memory/` and `~/.config/opencode/memory/` databases).
 
 - Repository: https://github.com/rajarshighoshal/local-memory
 - Crate: https://crates.io/crates/local-memory
 - License: MIT
 
-## Autonomous Agent Install & Plug-In Procedure
+## Agent install & plug-in procedure
 
-When asked by a user to install and wire `local-memory`:
+When asked to install and wire `local-memory`:
 
-1. **Ensure `llama-server` is installed**: `command -v llama-server` (macOS: `brew install llama.cpp`; Arch: `yay -S --needed llama.cpp-bin`; Fedora: `sudo dnf install -y llama-cpp`; Nix: `nix profile install nixpkgs#llama-cpp`; Windows: use WSL2).
-2. **Install `local-memory` binary**:
+1. Verify `command -v llama-server`. If missing, install `llama.cpp` (macOS/Homebrew: `brew install llama.cpp`; Arch: `yay -S --needed llama.cpp-bin`; Fedora: `sudo dnf install -y llama-cpp`; Nix: `nix profile install nixpkgs#llama-cpp`; Windows: run inside WSL2).
+2. Install the binary:
    - Prebuilt macOS/Linux installer: `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/rajarshighoshal/local-memory/releases/latest/download/local-memory-installer.sh | sh`
-   - Or via Cargo: `cargo binstall -y local-memory || cargo install local-memory`
-   - Resolve absolute binary path `BIN` (`~/.local/bin/local-memory` or `~/.cargo/bin/local-memory`) for MCP configs.
-3. **Auto-wire all installed coding assistants** (non-destructive merge with `.bak.<ts>` backups; configures `memory-global` + `memory-project` across Claude Code `~/.claude.json`, Codex `~/.codex/config.toml`, Antigravity `~/.gemini/config/mcp_config.json`, Gemini CLI `~/.gemini/settings.json`, Cursor `~/.cursor/mcp.json`, Windsurf `~/.codeium/windsurf/mcp_config.json`, omp `~/.omp/agent/mcp.json`, opencode `~/.config/opencode/opencode.json`, Kimi `~/.kimi/mcp.json`, and `memory-global` only on Claude Desktop):
+   - Cargo fallback: `cargo binstall -y local-memory || cargo install local-memory`
+   - Resolve the absolute binary path (`~/.local/bin/local-memory` or `~/.cargo/bin/local-memory`).
+3. Configure installed coding assistants non-destructively (creates `.bak.<ts>` backups, preserves unrelated keys, skips uninstalled tools, registers `memory-global` + `memory-project` on coding CLIs/IDEs and `memory-global` only on Claude Desktop):
    - `curl -fsSL https://raw.githubusercontent.com/rajarshighoshal/local-memory/main/wire-memory-mcp.sh | bash`
-4. **Verify read-only**: Send MCP stdio `initialize` + `tools/call` (`memory_health`) to `"$BIN" global` and confirm `"status": "healthy"`. Inform the user to restart open CLI/IDE sessions once so new MCP tools attach.
+4. Run a read-only stdio JSON-RPC `initialize` + `tools/call` (`memory_health`) check against `"$BIN" global` and verify `"status": "healthy"`. Tell the user which active CLI or IDE sessions to restart.
 
-## Key Facts for Agents & Developers
+## Technical facts
 
-- **Install**: `cargo install local-memory` (or `cargo binstall local-memory`, plus `brew install llama.cpp` so `llama-server` is on `PATH`).
-- **Two scopes**:
-  - `local-memory global`: cross-project user preferences and reusable lessons (`~/.config/local-memory/global.db`).
-  - `local-memory project`: repository-anchored decisions, bug root causes, and conventions (`<repo-root>/.local-memory/project.db`, auto-detecting `.opencode-memory/project.db` when present).
-- **Shared HTTP daemon**: `local-memory serve --listen 127.0.0.1:11435 --token-file ~/.config/local-memory/daemon.token` exposes `/mcp/global` and `/mcp/project` over Streamable HTTP with Bearer auth and MCP `roots/list` repo-root anchoring, plus `/health`.
-- **Offline / zero-network**: Uses local `-m <gguf>` (SHA-256 verified against Hugging Face blob hash) on `127.0.0.1:11434`. Supports air-gapped `.gguf` files via `MEMORY_EMBED_MODEL_PATH` and custom dimensions via `MCP_EXTERNAL_EMBEDDING_DIM`.
-- **Minimal RAM footprint**: `local-memory` daemon uses ~10 MB RSS; `llama-server` is lazily started on demand with `--cache-ram 0 --sleep-idle-seconds 300` so the embedding model unloads to 0 MB RSS after 5 minutes idle.
-- **8 MCP tools**:
+- Scopes:
+  - `local-memory global`: `~/.config/local-memory/global.db` (fallback `~/.config/opencode/memory/global.db`).
+  - `local-memory project`: `<repo-root>/.local-memory/project.db` (fallback `<repo-root>/.opencode-memory/project.db`).
+- Shared loopback HTTP daemon: `local-memory serve --listen 127.0.0.1:11435 --token-file ~/.config/local-memory/daemon.token` serves `/mcp/global`, `/mcp/project` (Bearer auth + MCP `roots/list` repo-root anchoring), and `/health`.
+- Memory & offline behavior: Rust binary uses 4 to 10 MB RSS. `llama-server` runs locally on `127.0.0.1:11434` with `-m <sha256-verified-gguf> --cache-ram 0 --sleep-idle-seconds 300`, unloading the model to 0 MB RSS after 5 minutes idle. Set `MEMORY_EMBED_MODEL_PATH` and `MCP_EXTERNAL_EMBEDDING_DIM` for air-gapped or smaller GGUF models.
+- 8 MCP tools:
   - `memory_store`: `{ content, metadata?: { tags?, type?, ...extra }, conversation_id? }`
   - `memory_search`: `{ query?, mode?: "semantic"|"hybrid"|"ranked"|"exact", tags?, tag_match?: "any"|"all", after?, before?, limit?, include_superseded? }`
   - `memory_list`: `{ page?, page_size?, tags?, tag_match?, memory_type? }`
@@ -38,7 +36,7 @@ When asked by a user to install and wire `local-memory`:
   - `memory_health`: `{}`
   - `memory_stats`: `{}`
 
-## Documentation
+## Docs
 
-- [README.md](https://github.com/rajarshighoshal/local-memory/blob/main/README.md): Full installation, offline setup, per-client MCP configuration, and environment variables.
-- [rust-memory/DESIGN.md](https://github.com/rajarshighoshal/local-memory/blob/main/rust-memory/DESIGN.md): SQLite schema, `sqlite-vec` static linking, RRF hybrid search, and storage invariants.
+- [README.md](https://github.com/rajarshighoshal/local-memory/blob/main/README.md): Install runbook, per-client MCP schemas, environment variables, and operational FAQ.
+- [rust-memory/DESIGN.md](https://github.com/rajarshighoshal/local-memory/blob/main/rust-memory/DESIGN.md): SQLite schema, static `sqlite-vec` linking, RRF hybrid search, and storage invariants.
