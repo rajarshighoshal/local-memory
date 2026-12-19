@@ -1,24 +1,32 @@
 #!/usr/bin/env bash
 # wire-memory-mcp.sh — Idempotently wire local-memory into all installed
-# coding assistants on this machine (omp, Antigravity/agy, Claude Code, Codex,
-# Gemini CLI, Claude Desktop, plus opencode/Kimi when installed) and install
-# the local progressive-disclosure skill into ~/.agents/skills/local-memory.
+# coding assistants on macOS/Linux (Claude Code, Codex, Antigravity/agy,
+# Gemini CLI, Cursor, Windsurf, omp, opencode, Kimi CLI, Claude Desktop).
 #
+# Works both from a local checkout (`./wire-memory-mcp.sh`) and piped over
+# curl (`curl -fsSL https://raw.githubusercontent.com/rajarshighoshal/local-memory/main/wire-memory-mcp.sh | bash`).
 # Safe to re-run: preserves unrelated settings, skips uninstalled assistants,
 # and only writes (with a backup) when a config file actually changes.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+  SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
 
-# ---- 1. Locate the freshest local-memory binary (prefer ~/.local/bin) -------
+# ---- 1. Locate the freshest local-memory binary -----------------------------
 BIN=""
-for candidate in \
-  "${LOCAL_MEMORY_BIN:-}" \
-  "$HOME/.local/bin/local-memory" \
-  "$SCRIPT_DIR/rust-memory/target/release/local-memory" \
-  "$(command -v local-memory 2>/dev/null || true)" \
+candidates=(
+  "${LOCAL_MEMORY_BIN:-}"
+  "$HOME/.local/bin/local-memory"
+)
+[[ -n "$SCRIPT_DIR" ]] && candidates+=("$SCRIPT_DIR/rust-memory/target/release/local-memory")
+candidates+=(
+  "$(command -v local-memory 2>/dev/null || true)"
   "$HOME/.cargo/bin/local-memory"
-do
+)
+
+for candidate in "${candidates[@]}"; do
   if [[ -n "$candidate" && -x "$candidate" ]]; then
     BIN="$candidate"
     break
@@ -26,20 +34,22 @@ do
 done
 
 if [[ -z "$BIN" ]]; then
-  echo "ERROR: local-memory binary not found. Build it first:" >&2
-  echo "  (cd \"$SCRIPT_DIR/rust-memory\" && cargo build --release)" >&2
+  echo "ERROR: local-memory binary not found on PATH, ~/.local/bin, or ~/.cargo/bin." >&2
+  echo "Install it first with:" >&2
+  echo "  curl --proto '=https' --tlsv1.2 -LsSf https://github.com/rajarshighoshal/local-memory/releases/latest/download/local-memory-installer.sh | sh" >&2
+  echo "  # or: cargo install local-memory" >&2
   exit 1
 fi
 echo "Using binary: $BIN"
 
 # ---- 2. Update JSON/TOML configs idempotently via Python --------------------
-BIN="$BIN" SCRIPT_DIR="$SCRIPT_DIR" python3 - <<'PY'
-import json, os, re, shutil, time
+BIN="$BIN" python3 - <<'PY'
+import json, os, re, shutil, sys, time
 
 home = os.path.expanduser("~")
 bin_path = os.environ["BIN"]
-script_dir = os.environ["SCRIPT_DIR"]
 ts = int(time.time())
+is_macos = sys.platform == "darwin"
 
 def load_json_or_empty(path):
     if not os.path.isfile(path) or os.path.getsize(path) == 0:
@@ -107,7 +117,7 @@ if os.path.isdir(omp_dir) or has_cmd("omp", [os.path.join(home, ".bun/bin/omp")]
         servers["memory-project"] = dict(stdio_project)
     write_json_if_changed(omp_mcp, cfg, "omp (oh-my-pi)")
 
-# 2. Antigravity (agy) — ~/.gemini/config/mcp_config.json (stdio auto-anchors project CWD)
+# 2. Antigravity (agy) — ~/.gemini/config/mcp_config.json
 agy_cfg_path = os.path.join(home, ".gemini/config/mcp_config.json")
 if os.path.isfile(agy_cfg_path) or os.path.isdir(os.path.join(home, ".gemini/antigravity-cli")) or has_cmd("agy", [os.path.join(home, ".local/bin/agy")]):
     cfg = load_json_or_empty(agy_cfg_path)
@@ -158,15 +168,49 @@ if os.path.isfile(gemini_settings) or has_cmd("gemini", ["/opt/homebrew/bin/gemi
     servers["memory-project"] = dict(stdio_project)
     write_json_if_changed(gemini_settings, cfg, "Gemini CLI")
 
-# 6. Claude Desktop (Cowork) — global scope ONLY (Desktop app has CWD '/', not a repo)
-claude_desktop_cfg = os.path.join(home, "Library/Application Support/Claude/claude_desktop_config.json")
-if os.path.isdir("/Applications/Claude.app") or os.path.isfile(claude_desktop_cfg):
+# 6. Cursor — ~/.cursor/mcp.json (only if Cursor is installed)
+cursor_dir = os.path.join(home, ".cursor")
+cursor_mcp = os.path.join(cursor_dir, "mcp.json")
+if os.path.isdir(cursor_dir) or os.path.isdir("/Applications/Cursor.app") or has_cmd("cursor"):
+    cfg = load_json_or_empty(cursor_mcp)
+    servers = cfg.setdefault("mcpServers", {})
+    servers["memory-global"] = dict(stdio_global)
+    servers["memory-project"] = dict(stdio_project)
+    write_json_if_changed(cursor_mcp, cfg, "Cursor")
+
+# 7. Windsurf — ~/.codeium/windsurf/mcp_config.json (only if Windsurf is installed)
+windsurf_dir = os.path.join(home, ".codeium/windsurf")
+windsurf_mcp = os.path.join(windsurf_dir, "mcp_config.json")
+if os.path.isdir(windsurf_dir) or os.path.isdir("/Applications/Windsurf.app") or has_cmd("windsurf"):
+    cfg = load_json_or_empty(windsurf_mcp)
+    servers = cfg.setdefault("mcpServers", {})
+    servers["memory-global"] = dict(stdio_global)
+    servers["memory-project"] = dict(stdio_project)
+    write_json_if_changed(windsurf_mcp, cfg, "Windsurf")
+
+# 8. opencode — ~/.config/opencode/opencode.json (only if opencode is installed; skip .jsonc with comments)
+opencode_json = os.path.join(home, ".config/opencode/opencode.json")
+opencode_jsonc = os.path.join(home, ".config/opencode/opencode.jsonc")
+if (os.path.isfile(opencode_json) or has_cmd("opencode")) and not os.path.isfile(opencode_jsonc):
+    cfg = load_json_or_empty(opencode_json)
+    mcp = cfg.setdefault("mcp", {})
+    mcp["memory-global"] = {"type": "local", "command": [bin_path, "global"], "enabled": True}
+    mcp["memory-project"] = {"type": "local", "command": [bin_path, "project"], "enabled": True}
+    write_json_if_changed(opencode_json, cfg, "opencode")
+
+# 9. Claude Desktop (Cowork) — global scope ONLY (Desktop app runs with CWD '/')
+claude_desktop_cfg = (
+    os.path.join(home, "Library/Application Support/Claude/claude_desktop_config.json")
+    if is_macos
+    else os.path.join(home, ".config/Claude/claude_desktop_config.json")
+)
+if (is_macos and os.path.isdir("/Applications/Claude.app")) or os.path.isfile(claude_desktop_cfg):
     cfg = load_json_or_empty(claude_desktop_cfg)
     servers = cfg.setdefault("mcpServers", {})
     servers["memory-global"] = dict(stdio_global)
     write_json_if_changed(claude_desktop_cfg, cfg, "Claude Desktop (global only)")
 
-# 7. Kimi CLI (only if installed)
+# 10. Kimi CLI (only if installed)
 kimi_cfg = os.path.join(home, ".kimi/mcp.json")
 if os.path.isfile(kimi_cfg) or has_cmd("kimi"):
     cfg = load_json_or_empty(kimi_cfg)

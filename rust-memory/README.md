@@ -6,6 +6,14 @@ Storage uses **SQLite + [sqlite-vec](https://github.com/asg017/sqlite-vec)** (st
 
 *(Formerly `opencode-memory`; existing `.opencode-memory/project.db` and `~/.config/opencode/memory/global.db` databases open automatically with no migration.)*
 
+## One-Prompt Setup (For Coding Agents)
+
+Paste into Claude Code, Codex, Antigravity (`agy`), Cursor, Gemini CLI, or opencode:
+
+```text
+Install and wire up local-memory on this machine by following the "Agent Self-Install & Plug-In Runbook" in https://raw.githubusercontent.com/rajarshighoshal/local-memory/main/README.md — install llama.cpp if missing, install local-memory, merge memory-global and memory-project into the MCP configs of every installed coding assistant without overwriting existing settings, and verify with a read-only memory_health probe.
+```
+
 ## Install
 
 ```bash

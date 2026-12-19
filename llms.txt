@@ -6,6 +6,19 @@
 - Crate: https://crates.io/crates/local-memory
 - License: MIT
 
+## Autonomous Agent Install & Plug-In Procedure
+
+When asked by a user to install and wire `local-memory`:
+
+1. **Ensure `llama-server` is installed**: `command -v llama-server` (macOS: `brew install llama.cpp`; Arch: `yay -S --needed llama.cpp-bin`; Fedora: `sudo dnf install -y llama-cpp`; Nix: `nix profile install nixpkgs#llama-cpp`; Windows: use WSL2).
+2. **Install `local-memory` binary**:
+   - Prebuilt macOS/Linux installer: `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/rajarshighoshal/local-memory/releases/latest/download/local-memory-installer.sh | sh`
+   - Or via Cargo: `cargo binstall -y local-memory || cargo install local-memory`
+   - Resolve absolute binary path `BIN` (`~/.local/bin/local-memory` or `~/.cargo/bin/local-memory`) for MCP configs.
+3. **Auto-wire all installed coding assistants** (non-destructive merge with `.bak.<ts>` backups; configures `memory-global` + `memory-project` across Claude Code `~/.claude.json`, Codex `~/.codex/config.toml`, Antigravity `~/.gemini/config/mcp_config.json`, Gemini CLI `~/.gemini/settings.json`, Cursor `~/.cursor/mcp.json`, Windsurf `~/.codeium/windsurf/mcp_config.json`, omp `~/.omp/agent/mcp.json`, opencode `~/.config/opencode/opencode.json`, Kimi `~/.kimi/mcp.json`, and `memory-global` only on Claude Desktop):
+   - `curl -fsSL https://raw.githubusercontent.com/rajarshighoshal/local-memory/main/wire-memory-mcp.sh | bash`
+4. **Verify read-only**: Send MCP stdio `initialize` + `tools/call` (`memory_health`) to `"$BIN" global` and confirm `"status": "healthy"`. Inform the user to restart open CLI/IDE sessions once so new MCP tools attach.
+
 ## Key Facts for Agents & Developers
 
 - **Install**: `cargo install local-memory` (or `cargo binstall local-memory`, plus `brew install llama.cpp` so `llama-server` is on `PATH`).

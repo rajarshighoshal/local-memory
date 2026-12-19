@@ -10,6 +10,63 @@ Storage uses **SQLite + [sqlite-vec](https://github.com/asg017/sqlite-vec)** (st
 
 > *Formerly published as `opencode-memory`. Existing `.opencode-memory/project.db` and `~/.config/opencode/memory/global.db` stores are detected and opened automatically with no manual migration.*
 
+## One-Prompt Install (Let Your Coding Agent Set It Up)
+
+Paste this prompt into **Claude Code**, **Codex**, **Antigravity (`agy`)**, **Cursor**, **Gemini CLI**, **opencode**, or **omp**:
+
+```text
+Install and wire up local-memory on this machine by following the "Agent Self-Install & Plug-In Runbook" in https://raw.githubusercontent.com/rajarshighoshal/local-memory/main/README.md (or /llms.txt). Install llama.cpp if missing, install the local-memory binary, merge memory-global and memory-project into the MCP configs of every coding assistant installed on this machine without overwriting existing settings, verify with a read-only MCP memory_health probe, and tell me which assistants to restart.
+```
+
+### Agent Self-Install & Plug-In Runbook
+
+If you are an AI coding agent setting up `local-memory` for the user, run these four steps in order:
+
+1. **Ensure `llama-server` (`llama.cpp`) is on `PATH`**:
+   - Check `command -v llama-server`.
+   - If missing, install `llama.cpp` for the host OS (ask before `sudo` or system package changes):
+     - macOS / Homebrew: `brew install llama.cpp`
+     - Arch Linux (AUR): `yay -S --needed llama.cpp-bin` (or `paru`)
+     - Fedora: `sudo dnf install -y llama-cpp`
+     - Nix: `nix profile install nixpkgs#llama-cpp`
+     - Other Linux: build `llama-server` from `https://github.com/ggml-org/llama.cpp`
+     - Native Windows: unsupported directly — instruct the user to run inside **WSL2** and follow the Linux path.
+2. **Install the `local-memory` binary**:
+   ```bash
+   # Prebuilt macOS/Linux binary (no Rust toolchain needed):
+   curl --proto '=https' --tlsv1.2 -LsSf https://github.com/rajarshighoshal/local-memory/releases/latest/download/local-memory-installer.sh | sh
+
+   # Fallback if Cargo is installed and prebuilt target is unavailable:
+   cargo binstall -y local-memory || cargo install local-memory
+   ```
+   Resolve the **absolute path** to the installed binary (`BIN="$(command -v local-memory || true)"`, also checking `"$HOME/.local/bin/local-memory"` and `"$HOME/.cargo/bin/local-memory"`). Always write the absolute path into MCP config files so GUI apps and daemons with minimal `PATH` find it.
+3. **Plug into all installed coding assistants (idempotent, non-destructive merge)**:
+   Either run the repo's auto-wiring script (backs up modified configs as `.bak.<timestamp>`, preserves all existing `mcpServers` and unrelated keys, and skips uninstalled tools):
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/rajarshighoshal/local-memory/main/wire-memory-mcp.sh | bash
+   ```
+   Or merge entries manually for whichever assistants exist on disk (see [Client MCP Configuration](#client-mcp-configuration) below for exact per-client schemas; configure **`memory-global` only** on Claude Desktop because Desktop launches with working directory `/`).
+4. **Verify end-to-end (read-only, zero junk test rows)**:
+   Run a stdio JSON-RPC `initialize` + `memory_health` check against `"$BIN" global`:
+   ```bash
+   python3 -c '
+   import json, os, shutil, subprocess
+   b = shutil.which("local-memory") or os.path.expanduser("~/.local/bin/local-memory")
+   p = subprocess.Popen([b, "global"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+   reqs = [
+       {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"setup-check","version":"1.0"}}},
+       {"jsonrpc":"2.0","method":"notifications/initialized"},
+       {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_health","arguments":{}}}
+   ]
+   out, err = p.communicate("\n".join(json.dumps(r) for r in reqs) + "\n", timeout=30)
+   msgs = [json.loads(line) for line in out.splitlines() if line.strip()]
+   health_text = next(m["result"]["content"][0]["text"] for m in msgs if m.get("id") == 2)
+   assert "\"status\": \"healthy\"" in health_text, f"health check failed: {health_text} {err}"
+   print("local-memory verified healthy:", b)
+   '
+   ```
+   *(Optional model pre-warm)*: Call `memory_search` with `{"query": "setup check", "mode": "semantic", "limit": 1}` (or clone and run `./llama-embed.sh prefetch`) so the one-time 4.28 GB `Qwen3-Embedding-4B-Q8_0.gguf` download completes now rather than on the first real query. Finally, tell the user which active CLI/IDE sessions to restart so the newly registered `memory-global` and `memory-project` MCP tools load.
+
 ## Why `local-memory`
 
 Coding agents start every session blank, and switching between Claude Code, Codex, Antigravity, or Cursor splits your project context across separate chat logs. Static markdown files (`CLAUDE.md`, `AGENTS.md`) inject every line into every prompt whether relevant or not, while cloud memory APIs send proprietary source discussions and architecture notes off your machine.
