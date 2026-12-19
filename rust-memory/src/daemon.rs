@@ -86,7 +86,15 @@ fn default_token_file() -> anyhow::Result<PathBuf> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow::anyhow!("HOME not set"))?;
-    Ok(home.join(".config/opencode/memory/daemon.token"))
+    let primary = home.join(".config/local-memory/daemon.token");
+    if primary.exists() {
+        return Ok(primary);
+    }
+    let legacy = home.join(".config/opencode/memory/daemon.token");
+    if legacy.exists() {
+        return Ok(legacy);
+    }
+    Ok(primary)
 }
 
 fn expand_home(value: &str) -> anyhow::Result<PathBuf> {
@@ -226,8 +234,8 @@ impl ProjectServers {
 
     fn server_for(&self, root: &Path) -> Result<Arc<MemoryServer>, McpError> {
         // Anchor subdirectory roots to the enclosing git/project root so HTTP
-        // `/mcp/project` resolves the exact same `.opencode-memory/project.db`
-        // as `opencode-memory project` over stdio.
+        // `/mcp/project` resolves the exact same `.local-memory/project.db` (or
+        // legacy `.opencode-memory/project.db`) as `local-memory project` over stdio.
         let anchored = Config::find_project_root(root);
         let mut servers = self
             .servers
@@ -238,7 +246,7 @@ impl ProjectServers {
         }
         let mut cfg = self.template.clone();
         cfg.scope = Scope::Project;
-        cfg.db_path = anchored.join(".opencode-memory/project.db");
+        cfg.db_path = Config::resolve_project_db_path(&anchored);
         let server = Arc::new(
             open_memory_server(cfg, Arc::clone(&self.embed)).map_err(|e| {
                 McpError::internal_error(
@@ -256,7 +264,7 @@ impl ProjectServers {
             .lock()
             .map(|m| {
                 m.keys()
-                    .map(|root| root.join(".opencode-memory/project.db"))
+                    .map(|root| Config::resolve_project_db_path(root))
                     .collect()
             })
             .unwrap_or_default()
@@ -293,7 +301,7 @@ impl ProjectMemoryServer {
         if let Some(info) = context.peer.peer_info() {
             if info.capabilities.roots.is_none() {
                 return Err(McpError::invalid_params(
-                    "project memory over HTTP requires an MCP client advertising `roots` capability (or use `opencode-memory project` over stdio)",
+                    "project memory over HTTP requires an MCP client advertising `roots` capability (or use `local-memory project` over stdio)",
                     None,
                 ));
             }
@@ -305,7 +313,7 @@ impl ProjectMemoryServer {
         .await
         .map_err(|_| {
             McpError::invalid_params(
-                "timed out after 5s waiting for client MCP `roots/list` response; ensure client answers server requests over Streamable HTTP or use `opencode-memory project` over stdio",
+                "timed out after 5s waiting for client MCP `roots/list` response; ensure client answers server requests over Streamable HTTP or use `local-memory project` over stdio",
                 None,
             )
         })?
@@ -463,7 +471,7 @@ pub async fn serve(options: ServeOptions) -> anyhow::Result<()> {
             get(|| async {
                 Json(serde_json::json!({
                     "status": "healthy",
-                    "service": "opencode-memory",
+                    "service": "local-memory",
                     "version": env!("CARGO_PKG_VERSION"),
                     "endpoints": ["/mcp/global", "/mcp/project"],
                 }))

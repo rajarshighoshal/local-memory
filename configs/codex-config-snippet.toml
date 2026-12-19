@@ -1,7 +1,7 @@
 # Merge into ~/.codex/config.toml. Replace {{MEMORY_BIN}}, {{GLOBAL_DIR}}, {{GLOBAL_DB}}
 # with the values install.sh prints.
 #
-# {{MEMORY_BIN}} is the opencode-memory binary — `opencode-memory` if on PATH
+# {{MEMORY_BIN}} is the local-memory binary — `local-memory` if on PATH
 # (cargo install / release installer), otherwise its absolute path. The binary is
 # self-contained (repo-root anchoring, on-demand embedding server, weekly maintenance),
 # so the env below is OPTIONAL: each overrides a working default. For a different

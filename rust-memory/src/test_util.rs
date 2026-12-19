@@ -1,4 +1,4 @@
-//! Shared test utilities for opencode-memory unit tests.
+//! Shared test utilities for local-memory unit tests.
 //! Compiled only in test mode (`#[cfg(test)]`), never shipped in release builds.
 //!
 //! Provides:

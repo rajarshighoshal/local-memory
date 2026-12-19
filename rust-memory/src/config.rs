@@ -35,12 +35,21 @@ pub const DEFAULT_EMBED_IDLE_SECS: i64 = 300;
 /// Upper bound sqlite-vec enforces on the `k` of a KNN query.
 pub const MAX_KNN_K: usize = 4096;
 
+/// Primary per-project memory directory name (`<root>/.local-memory/`).
+pub const PROJECT_DIR_NAME: &str = ".local-memory";
+/// Legacy per-project directory name (`<root>/.opencode-memory/`), honored automatically when present.
+pub const LEGACY_PROJECT_DIR_NAME: &str = ".opencode-memory";
+/// Primary global memory directory relative to `$HOME` (`~/.config/local-memory`).
+pub const GLOBAL_REL_DIR: &str = ".config/local-memory";
+/// Legacy global memory directory relative to `$HOME` (`~/.config/opencode/memory`).
+pub const LEGACY_GLOBAL_REL_DIR: &str = ".config/opencode/memory";
+
 /// Two-tier scope, selected by argv\[1\] (`global` or `project`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
-    /// Cross-project user-level store: `~/.config/opencode/memory/global.db`.
+    /// Cross-project user-level store: `~/.config/local-memory/global.db`.
     Global,
-    /// Per-project store anchored to the project root: `<root>/.opencode-memory/project.db`.
+    /// Per-project store anchored to the project root: `<root>/.local-memory/project.db`.
     Project,
 }
 
@@ -115,19 +124,16 @@ impl Config {
     ///
     /// An explicit absolute `MCP_MEMORY_SQLITE_PATH` always wins (used verbatim, no
     /// anchoring); otherwise the path is derived from scope:
-    ///   * Global  -> `~/.config/opencode/memory/global.db`
+    ///   * Global  -> `~/.config/local-memory/global.db` (falls back to `~/.config/opencode/memory/global.db` if present)
     ///   * Project -> project-root walk (git toplevel, then marker walk, then CWD)
-    ///                + `/.opencode-memory/project.db`.
-    ///
-    /// The launch wrapper normally exports a resolved `MCP_MEMORY_SQLITE_PATH`, so the
-    /// project-root walk here only runs when the binary is invoked directly.
+    ///                + `/.local-memory/project.db` (falls back to `/.opencode-memory/project.db` if present).
     pub fn from_env(scope: Scope) -> crate::error::Result<Self> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
 
         // DB path resolution:
         //   * An explicit ABSOLUTE MCP_MEMORY_SQLITE_PATH always wins (no anchoring).
-        //   * Otherwise: Global -> ~/.config/opencode/memory/global.db;
-        //               Project -> <project-root>/.opencode-memory/project.db.
+        //   * Otherwise: Global -> ~/.config/local-memory/global.db (with legacy fallback);
+        //               Project -> <project-root>/.local-memory/project.db (with legacy fallback).
         let env_path = std::env::var_os("MCP_MEMORY_SQLITE_PATH").map(PathBuf::from);
         let db_path = match env_path {
             Some(p) if p.is_absolute() => p,
@@ -136,14 +142,13 @@ impl Config {
                     let base = home
                         .clone()
                         .ok_or_else(|| crate::error::MemoryError::Other("HOME not set".into()))?;
-                    base.join(".config/opencode/memory/global.db")
+                    Config::resolve_global_dir(&base).join("global.db")
                 }
                 Scope::Project => {
                     let cwd = std::env::current_dir()
                         .map_err(|e| crate::error::MemoryError::Other(format!("cwd: {e}")))?;
-                    Config::find_project_root(&cwd)
-                        .join(".opencode-memory")
-                        .join("project.db")
+                    let root = Config::find_project_root(&cwd);
+                    Config::resolve_project_db_path(&root)
                 }
             },
         };
@@ -157,7 +162,7 @@ impl Config {
 
         // Resolve llama-embed.sh for lazy-ensure self-heal: explicit override
         // (MEMORY_EMBED_ENSURE), else next to the running binary, else at the repo
-        // root (binary lives at <repo>/rust-memory/target/release/opencode-memory).
+        // root (binary lives at <repo>/rust-memory/target/release/local-memory).
         let ensure_script = std::env::var_os("MEMORY_EMBED_ENSURE")
             .map(PathBuf::from)
             .or_else(|| {
@@ -224,6 +229,36 @@ impl Config {
         })
     }
 
+    /// Resolve the global memory directory under `home`, preferring
+    /// `~/.config/local-memory` and falling back to `~/.config/opencode/memory`
+    /// when an unmigrated legacy directory exists.
+    pub fn resolve_global_dir(home: &std::path::Path) -> PathBuf {
+        let primary = home.join(GLOBAL_REL_DIR);
+        if primary.exists() {
+            return primary;
+        }
+        let legacy = home.join(LEGACY_GLOBAL_REL_DIR);
+        if legacy.exists() {
+            return legacy;
+        }
+        primary
+    }
+
+    /// Resolve the project DB path inside `project_root`, preferring
+    /// `.local-memory/project.db` and falling back to `.opencode-memory/project.db`
+    /// so existing repositories keep their memories with zero manual migration.
+    pub fn resolve_project_db_path(project_root: &std::path::Path) -> PathBuf {
+        let primary = project_root.join(PROJECT_DIR_NAME).join("project.db");
+        if primary.exists() {
+            return primary;
+        }
+        let legacy = project_root.join(LEGACY_PROJECT_DIR_NAME).join("project.db");
+        if legacy.exists() {
+            return legacy;
+        }
+        primary
+    }
+
     /// Walk from `cwd` to the project root: git toplevel if available, else the
     /// nearest ancestor holding a project marker, else `cwd` itself.
     pub fn find_project_root(cwd: &std::path::Path) -> PathBuf {
@@ -244,7 +279,13 @@ impl Config {
 
         // 2. nearest ancestor (up to $HOME) holding a project marker.
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        const DIR_MARKERS: &[&str] = &[".opencode-memory", ".git", ".hg", ".svn"];
+        const DIR_MARKERS: &[&str] = &[
+            PROJECT_DIR_NAME,
+            LEGACY_PROJECT_DIR_NAME,
+            ".git",
+            ".hg",
+            ".svn",
+        ];
         const FILE_MARKERS: &[&str] = &[
             "pyproject.toml", "setup.py", "package.json", "Cargo.toml", "go.mod",
             "pom.xml", "CMakeLists.txt", "CLAUDE.md", "AGENTS.md",
@@ -407,5 +448,32 @@ mod tests {
         assert_eq!(parse_port_from_url("https://embed.local:8080/v1/embeddings"), Some(8080));
         // No explicit port -> None (caller falls back to the default).
         assert_eq!(parse_port_from_url("http://embed.local/v1/embeddings"), None);
+    }
+
+    #[test]
+    fn project_db_path_honors_legacy_fallback() {
+        let dir = std::env::temp_dir().join(format!("lm-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Fresh project defaults to `.local-memory/project.db`.
+        assert_eq!(
+            Config::resolve_project_db_path(&dir),
+            dir.join(".local-memory/project.db")
+        );
+
+        // Existing `.opencode-memory/project.db` is used automatically when `.local-memory` is absent.
+        let legacy_db = dir.join(".opencode-memory/project.db");
+        std::fs::create_dir_all(legacy_db.parent().unwrap()).unwrap();
+        std::fs::write(&legacy_db, b"").unwrap();
+        assert_eq!(Config::resolve_project_db_path(&dir), legacy_db);
+
+        // Once `.local-memory/project.db` exists, primary wins.
+        let primary_db = dir.join(".local-memory/project.db");
+        std::fs::create_dir_all(primary_db.parent().unwrap()).unwrap();
+        std::fs::write(&primary_db, b"").unwrap();
+        assert_eq!(Config::resolve_project_db_path(&dir), primary_db);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,11 +1,6 @@
-//! MCP tool surface — the 8 stdio tools the opencode CLIs are allowed to call:
+//! MCP tool surface — the 8 tools exposed to coding agents:
 //! `memory_store, memory_search, memory_list, memory_delete, memory_update,
 //!  memory_health, memory_stats, memory_graph`.
-//!
-//! The opencode.jsonc permission allow-list permits only these 8, so they are
-//! the complete reachable surface. Other tools (memory_observe,
-//! memory_consolidate, mistake_note_*, …) are not exposed to these CLIs and are
-//! out of scope for v1.
 //!
 //! ## Output-format fidelity (highest-risk detail)
 //! Each tool returns `content: [{type:"text", text:<string>}]` but the *string*
@@ -887,7 +882,7 @@ impl MemoryServer {
 
 #[tool_handler]
 impl ServerHandler for MemoryServer {
-    /// Advertise the server name (`"memory"`) the opencode client expects, with
+    /// Advertise the server name (`"memory"`) MCP clients expect, with
     /// scope-tailored automatic recall/store instructions.
     fn get_info(&self) -> ServerInfo {
         Self::server_info_for(self.config.scope)

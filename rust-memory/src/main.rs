@@ -1,8 +1,8 @@
-//! opencode-memory — a single Rust binary providing persistent semantic memory
-//! for AI agents over the Model Context Protocol (MCP).
+//! local-memory — a single Rust binary providing persistent semantic memory
+//! for AI coding agents over the Model Context Protocol (MCP).
 //!
-//! A self-contained MCP server. `opencode-memory <global|project>` keeps the
-//! stdio compatibility path; `opencode-memory serve` runs one authenticated
+//! A self-contained MCP server. `local-memory <global|project>` keeps the
+//! stdio compatibility path; `local-memory serve` runs one authenticated
 //! loopback Streamable HTTP daemon for both scopes.
 //! It anchors project memory to the repo root, lazily starts a local llama.cpp
 //! embedding server, and runs weekly maintenance itself — no wrapper or cron
@@ -59,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    // CLI subcommand: `opencode-memory consolidate <db-path>` — one-shot
+    // CLI subcommand: `local-memory consolidate <db-path>` — one-shot
     // association-graph build. The server also runs this weekly on its own (see
     // `maintenance`); this entrypoint stays for manual/cron use. No MCP server, no
     // embedding calls (reads stored embeddings). stdout is a human/cron log here,
@@ -72,7 +72,7 @@ async fn main() -> anyhow::Result<()> {
     if argv.get(1).map(String::as_str) == Some("consolidate") {
         let db = argv
             .get(2)
-            .ok_or_else(|| anyhow::anyhow!("usage: opencode-memory consolidate <db-path>"))?;
+            .ok_or_else(|| anyhow::anyhow!("usage: local-memory consolidate <db-path>"))?;
         register_vec_extension()?;
         let r = consolidate::run(db)?;
         println!(
@@ -86,12 +86,12 @@ async fn main() -> anyhow::Result<()> {
     let scope_arg = std::env::args().nth(1).unwrap_or_default();
     let scope = Scope::parse(&scope_arg).ok_or_else(|| {
         anyhow::anyhow!(
-            "usage: opencode-memory <global|project> | serve [--listen HOST:PORT] [--token-file PATH] | consolidate <db-path>"
+            "usage: local-memory <global|project> | serve [--listen HOST:PORT] [--token-file PATH] | consolidate <db-path>"
         )
     })?;
 
     let cfg = Config::from_env(scope)?;
-    tracing::info!(?scope, db = %cfg.db_path.display(), "starting opencode-memory");
+    tracing::info!(?scope, db = %cfg.db_path.display(), "starting local-memory");
 
     // Register the statically-linked sqlite-vec extension BEFORE opening any
     // connection, then open this scope's DB.

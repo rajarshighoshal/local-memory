@@ -8,6 +8,8 @@
 *.log
 
 # local memory data — NEVER commit memories or backups
+/.local-memory/
+**/.local-memory/
 /.opencode-memory/
 **/.opencode-memory/
 **/backups/

@@ -1,12 +1,12 @@
 // Merge this into the `mcp` block of ~/.config/opencode/opencode.jsonc.
 // Replace {{MEMORY_BIN}}, {{GLOBAL_DIR}}, {{GLOBAL_DB}} with the values install.sh prints.
 //
-// {{MEMORY_BIN}} is the opencode-memory binary itself — `opencode-memory` if it's on
+// {{MEMORY_BIN}} is the local-memory binary itself — `local-memory` if it's on
 // PATH (cargo install / release installer), otherwise its absolute path. The binary
 // is self-contained: it anchors project memory to the repo root, starts the local
 // llama.cpp embedding server on demand, and runs its own weekly maintenance — no
 // wrapper needed. Every env var below is an OPTIONAL override of a working default
-// (global.db under ~/.config/opencode/memory, llama.cpp on :11434, dim 2560); for a
+// (global.db under ~/.config/local-memory, llama.cpp on :11434, dim 2560); for a
 // different embedding model, set MCP_EXTERNAL_EMBEDDING_MODEL + _DIM (see README).
 {
   "mcp": {

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# wire-memory-mcp.sh — Idempotently wire opencode-memory into all installed
+# wire-memory-mcp.sh — Idempotently wire local-memory into all installed
 # coding assistants on this machine (omp, Antigravity/agy, Claude Code, Codex,
 # Gemini CLI, Claude Desktop, plus opencode/Kimi when installed) and install
-# the local progressive-disclosure skill into ~/.agents/skills/opencode-memory.
+# the local progressive-disclosure skill into ~/.agents/skills/local-memory.
 #
 # Safe to re-run: preserves unrelated settings, skips uninstalled assistants,
 # and only writes (with a backup) when a config file actually changes.
@@ -10,14 +10,14 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# ---- 1. Locate the freshest opencode-memory binary (prefer ~/.local/bin) ----
+# ---- 1. Locate the freshest local-memory binary (prefer ~/.local/bin) -------
 BIN=""
 for candidate in \
-  "${OPENCODE_MEMORY_BIN:-}" \
-  "$HOME/.local/bin/opencode-memory" \
-  "$SCRIPT_DIR/rust-memory/target/release/opencode-memory" \
-  "$(command -v opencode-memory 2>/dev/null || true)" \
-  "$HOME/.cargo/bin/opencode-memory"
+  "${LOCAL_MEMORY_BIN:-}" \
+  "$HOME/.local/bin/local-memory" \
+  "$SCRIPT_DIR/rust-memory/target/release/local-memory" \
+  "$(command -v local-memory 2>/dev/null || true)" \
+  "$HOME/.cargo/bin/local-memory"
 do
   if [[ -n "$candidate" && -x "$candidate" ]]; then
     BIN="$candidate"
@@ -26,7 +26,7 @@ do
 done
 
 if [[ -z "$BIN" ]]; then
-  echo "ERROR: opencode-memory binary not found. Build it first:" >&2
+  echo "ERROR: local-memory binary not found. Build it first:" >&2
   echo "  (cd \"$SCRIPT_DIR/rust-memory\" && cargo build --release)" >&2
   exit 1
 fi
@@ -75,6 +75,12 @@ def has_cmd(name, extra_paths=()):
 stdio_global = {"command": bin_path, "args": ["global"]}
 stdio_project = {"command": bin_path, "args": ["project"]}
 
+token_file = os.path.join(home, ".config/local-memory/daemon.token")
+if not os.path.isfile(token_file):
+    legacy_token = os.path.join(home, ".config/opencode/memory/daemon.token")
+    if os.path.isfile(legacy_token):
+        token_file = legacy_token
+
 # 1. omp (oh-my-pi) — uses shared HTTP daemon when daemon.token exists, else stdio
 omp_dir = os.path.join(home, ".omp/agent")
 if os.path.isdir(omp_dir) or has_cmd("omp", [os.path.join(home, ".bun/bin/omp")]):
@@ -82,7 +88,6 @@ if os.path.isdir(omp_dir) or has_cmd("omp", [os.path.join(home, ".bun/bin/omp")]
     cfg = load_json_or_empty(omp_mcp)
     cfg.setdefault("$schema", "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json")
     servers = cfg.setdefault("mcpServers", {})
-    token_file = os.path.join(home, ".config/opencode/memory/daemon.token")
     if os.path.isfile(token_file):
         token = open(token_file, "r", encoding="utf-8").read().strip()
         servers["memory-global"] = {
@@ -126,7 +131,6 @@ codex_toml = os.path.join(codex_dir, "config.toml")
 if os.path.isdir(codex_dir) or has_cmd("codex", [os.path.join(home, ".local/bin/codex")]):
     os.makedirs(codex_dir, exist_ok=True)
     old_toml = open(codex_toml, "r", encoding="utf-8").read() if os.path.isfile(codex_toml) else ""
-    # Strip any existing [mcp_servers.memory-global*] / [mcp_servers.memory-project*] blocks cleanly
     pattern = re.compile(
         r"(?ms)^\[mcp_servers\.memory-(?:global|project)(?:\.env)?\]\n.*?(?=^\[|\Z)"
     )
@@ -170,14 +174,4 @@ if os.path.isfile(kimi_cfg) or has_cmd("kimi"):
     servers["memory-global"] = dict(stdio_global)
     servers["memory-project"] = dict(stdio_project)
     write_json_if_changed(kimi_cfg, cfg, "Kimi CLI")
-
-# 8. Shared progressive-disclosure skill (~/.agents/skills/opencode-memory)
-skill_src = os.path.join(script_dir, "agensi/opencode-memory")
-skill_dst = os.path.join(home, ".agents/skills/opencode-memory")
-if os.path.isfile(os.path.join(skill_src, "SKILL.md")):
-    os.makedirs(os.path.dirname(skill_dst), exist_ok=True)
-    if os.path.isdir(skill_dst):
-        shutil.rmtree(skill_dst)
-    shutil.copytree(skill_src, skill_dst)
-    print(f"[installed] Shared agent skill: {skill_dst}")
 PY

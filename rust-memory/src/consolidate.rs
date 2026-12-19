@@ -1,7 +1,7 @@
 //! Association-graph builder.
 //!
-//! Runs as a one-shot CLI step (`opencode-memory consolidate <db-path>`), invoked
-//! weekly by the `memory-mcp` wrapper. Requires no embedding server: it reads the
+//! Runs as a one-shot CLI step (`local-memory consolidate <db-path>`) and
+//! weekly inside the background maintenance thread. Requires no embedding server: it reads the
 //! embeddings already stored in the DB, computes pairwise cosine similarity, and
 //! writes `memory_graph` edges for pairs inside a per-DB similarity window.
 //!

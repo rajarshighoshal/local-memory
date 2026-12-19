@@ -32,7 +32,7 @@ impl ClientHandler for NoRootClient {
     fn get_info(&self) -> ClientInfo {
         ClientInfo::new(
             ClientCapabilities::default(),
-            Implementation::new("opencode-memory-no-roots-test", "1"),
+            Implementation::new("local-memory-no-roots-test", "1"),
         )
     }
 }
@@ -49,7 +49,7 @@ impl ClientHandler for RootClient {
                 .enable_roots()
                 .enable_roots_list_changed()
                 .build(),
-            Implementation::new("opencode-memory-http-test", "1"),
+            Implementation::new("local-memory-http-test", "1"),
         )
     }
 
@@ -63,7 +63,7 @@ impl ClientHandler for RootClient {
 
 fn unique_temp_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
-        "opencode-memory-{label}-{}-{}",
+        "local-memory-{label}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -134,7 +134,7 @@ async fn daemon_authenticates_resolves_project_root_and_reconnects() {
     let address = probe.local_addr().expect("local address");
     drop(probe);
 
-    let child = Command::new(env!("CARGO_BIN_EXE_opencode-memory"))
+    let child = Command::new(env!("CARGO_BIN_EXE_local-memory"))
         .arg("serve")
         .arg("--listen")
         .arg(address.to_string())
@@ -161,7 +161,7 @@ async fn daemon_authenticates_resolves_project_root_and_reconnects() {
 
     let endpoint = format!("{base_url}/mcp/project");
     connect_project(&endpoint, &project).await;
-    assert!(project.join(".opencode-memory/project.db").is_file());
+    assert!(project.join(".local-memory/project.db").is_file());
 
     // A new Streamable HTTP session from a subdirectory anchors to the repo root
     // (marked by `.git`) and reuses the same project DB.
@@ -170,7 +170,7 @@ async fn daemon_authenticates_resolves_project_root_and_reconnects() {
     std::fs::create_dir_all(&subdir).expect("create subdir");
     connect_project(&endpoint, &subdir).await;
     assert!(
-        !subdir.join(".opencode-memory/project.db").exists(),
+        !subdir.join(".local-memory/project.db").exists(),
         "subdirectory root must anchor to enclosing repo root"
     );
 

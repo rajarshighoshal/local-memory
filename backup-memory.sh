@@ -25,8 +25,16 @@ backup_one() {
   echo "[OK] $label backup: $backup_path"
 }
 
-GLOBAL_DB="${GLOBAL_DB:-$HOME/.config/opencode/memory/global.db}"
-PROJECT_DB="${PROJECT_DB:-./.opencode-memory/project.db}"
+if [[ -z "${GLOBAL_DB:-}" ]]; then
+  [[ -f "$HOME/.config/local-memory/global.db" || ! -f "$HOME/.config/opencode/memory/global.db" ]] \
+    && GLOBAL_DB="$HOME/.config/local-memory/global.db" \
+    || GLOBAL_DB="$HOME/.config/opencode/memory/global.db"
+fi
+if [[ -z "${PROJECT_DB:-}" ]]; then
+  [[ -f "./.local-memory/project.db" || ! -f "./.opencode-memory/project.db" ]] \
+    && PROJECT_DB="./.local-memory/project.db" \
+    || PROJECT_DB="./.opencode-memory/project.db"
+fi
 
 backup_one global "$GLOBAL_DB"
 backup_one project "$PROJECT_DB"

@@ -1,13 +1,14 @@
-# opencode-memory (Rust) — Architecture & Design
+# local-memory (Rust) — Architecture & Design
 
-A **single Rust binary** providing persistent semantic memory for AI agents over
-the **Model Context Protocol**. It is a **stdio MCP server** backed by **SQLite +
-sqlite-vec**, with embeddings from a local **llama.cpp** endpoint. It is
-schema-compatible with the common sqlite-vec memory layout, so it opens an
-existing memory DB with **no data migration**.
+A **single Rust binary** providing persistent semantic memory for AI coding agents over
+the **Model Context Protocol** (formerly `opencode-memory`). It runs over **stdio** or an
+authenticated loopback **Streamable HTTP** daemon backed by **SQLite +
+sqlite-vec**, with embeddings from a local **llama.cpp** endpoint.
 
-- Data: `~/.config/opencode/memory/global.db` (global) + per-project
-  `<project-root>/.opencode-memory/project.db`. sqlite-vec `vec0`, embedding dim **2560**.
+- Data: `~/.config/local-memory/global.db` (global) + per-project
+  `<project-root>/.local-memory/project.db` (with automatic fallback to legacy
+  `~/.config/opencode/memory/global.db` and `<project-root>/.opencode-memory/project.db`).
+  sqlite-vec `vec0`, default embedding dim **2560**.
 - Embeddings: llama.cpp OpenAI-compatible server at
   `http://127.0.0.1:11434/v1/embeddings` (Qwen3-Embedding-4B Q8).
 - Toolchain: cargo/rustc 1.96, Apple clang 21 (for the static sqlite-vec.c compile).
@@ -23,7 +24,7 @@ graph consolidation, and opt-in salience eviction.
 
 ```
 rust-memory/
-  Cargo.toml          deps + pinned versions; [[bin]] opencode-memory
+  Cargo.toml          deps + pinned versions; [[bin]] local-memory
   DESIGN.md           this file
   src/
     main.rs           entrypoint: tracing->stderr, scope arg, register vec ext,

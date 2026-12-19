@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# doctor.sh — health check for opencode-memory (Rust server + llama.cpp embeddings).
+# doctor.sh — health check for local-memory (Rust MCP server + llama.cpp embeddings).
 set -uo pipefail
 
 failures=0
@@ -11,19 +11,36 @@ fail() { echo "[FAIL] $1" >&2; failures=$((failures + 1)); }
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:11434/health}"
 EMBEDDING_URL="${EMBEDDING_URL:-http://127.0.0.1:11434/v1/embeddings}"
 DAEMON_HEALTH_URL="${DAEMON_HEALTH_URL:-http://127.0.0.1:11435/health}"
-GLOBAL_DB="${GLOBAL_DB:-$HOME/.config/opencode/memory/global.db}"
-PROJECT_DB="${PROJECT_DB:-./.opencode-memory/project.db}"
+
+if [[ -z "${GLOBAL_DB:-}" ]]; then
+  if [[ -f "$HOME/.config/local-memory/global.db" || ! -f "$HOME/.config/opencode/memory/global.db" ]]; then
+    GLOBAL_DB="$HOME/.config/local-memory/global.db"
+  else
+    GLOBAL_DB="$HOME/.config/opencode/memory/global.db"
+  fi
+fi
+if [[ -z "${PROJECT_DB:-}" ]]; then
+  if [[ -f "./.local-memory/project.db" || ! -f "./.opencode-memory/project.db" ]]; then
+    PROJECT_DB="./.local-memory/project.db"
+  else
+    PROJECT_DB="./.opencode-memory/project.db"
+  fi
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RUST_BIN="$SCRIPT_DIR/rust-memory/target/release/opencode-memory"
+RUST_BIN="$SCRIPT_DIR/rust-memory/target/release/local-memory"
 
 # --- helper scripts present + executable ---
-for helper in memory-mcp llama-embed.sh llama-embed-watchdog.sh backup-memory.sh maintain-memory.sh; do
+for helper in memory-mcp llama-embed.sh llama-embed-watchdog.sh backup-memory.sh maintain-memory.sh wire-memory-mcp.sh embed-suspend.sh embed-resume.sh; do
   if [[ -x "$SCRIPT_DIR/$helper" ]]; then pass "$helper executable"; else fail "$helper missing or not executable"; fi
 done
 
 # --- Rust MCP server built ---
 if [[ -x "$RUST_BIN" ]]; then
   pass "rust server built: $RUST_BIN"
+elif command -v local-memory >/dev/null 2>&1; then
+  RUST_BIN="$(command -v local-memory)"
+  pass "rust server on PATH: $RUST_BIN"
 else
   fail "rust server not built: $RUST_BIN  (run: cd rust-memory && cargo build --release)"
 fi
@@ -35,7 +52,7 @@ else
   fail "llama-server not installed (https://github.com/ggml-org/llama.cpp)"
 fi
 
-# --- embedding endpoint (llama.cpp on :11434) + dimension ---
+# --- embedding endpoint (llama.cpp on :11434) + shared HTTP daemon (:11435) ---
 if command -v curl >/dev/null 2>&1; then
   if curl -fsS -m 3 "$HEALTH_URL" >/dev/null 2>&1; then
     resp="$(curl -fsS -m 20 -H 'Content-Type: application/json' -d '{"input":"ping","model":"q"}' "$EMBEDDING_URL" 2>/dev/null || true)"
@@ -47,16 +64,16 @@ if command -v curl >/dev/null 2>&1; then
     fi
     if [[ "$dim" == "2560" ]]; then pass "embedding endpoint works ($EMBEDDING_URL, dim $dim)"
     elif [[ -n "$dim" && "$dim" != "null" ]]; then warn "embedding endpoint up but dim=$dim (expected 2560)"
-    elif [[ -n "$resp" ]]; then pass "embedding endpoint up ($EMBEDDING_URL; dim check skipped — install jq/python3 to verify)"
+    elif [[ -n "$resp" ]]; then pass "embedding endpoint up ($EMBEDDING_URL; dim check skipped)"
     else warn "embedding endpoint up but embed request failed"; fi
   else
-    warn "embedding endpoint idle ($HEALTH_URL) — opencode-memory lazy-starts it on demand"
+    pass "embedding endpoint sleeping/idle ($HEALTH_URL) — local-memory lazy-starts it on demand"
   fi
   if curl -fsS -m 2 "$DAEMON_HEALTH_URL" >/dev/null 2>&1; then
     pass "shared HTTP memory daemon healthy ($DAEMON_HEALTH_URL)"
   fi
 else
-  warn "curl not found; skipped embedding probe"
+  warn "curl not found; skipped endpoint probes"
 fi
 
 # --- DB health: integrity + memory count + graph edges + dangling edges ---
@@ -83,13 +100,13 @@ check_db project "$PROJECT_DB"
 
 # --- background services (macOS launchd) ---
 if [[ "$(uname)" == "Darwin" ]]; then
-  if launchctl list 2>/dev/null | grep -q "ai.opencode.memory-daemon"; then
-    pass "ai.opencode.memory-daemon launch agent loaded"
+  if launchctl list 2>/dev/null | grep -qE "ai\.local-memory\.daemon|ai\.opencode\.memory-daemon"; then
+    pass "shared memory daemon launch agent loaded"
   fi
   if launchctl list 2>/dev/null | grep -q "llama-embed-watchdog"; then
     pass "llama-embed-watchdog launch agent loaded"
   else
-    pass "idle model management: built-in lazy-start + llama-server --sleep-idle-seconds (no polling watchdog needed)"
+    pass "idle model management: built-in lazy-start + llama-server --sleep-idle-seconds (0 MB idle model footprint)"
   fi
 fi
 

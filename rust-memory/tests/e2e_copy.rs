@@ -14,7 +14,8 @@
 
 use std::time::Duration;
 
-const LIVE_GLOBAL: &str = "/.config/opencode/memory/global.db";
+const LIVE_GLOBAL: &str = "/.config/local-memory/global.db";
+const LEGACY_LIVE_GLOBAL: &str = "/.config/opencode/memory/global.db";
 
 fn embed_server_up() -> bool {
     // Block on a tiny health check with a short timeout.
@@ -43,7 +44,11 @@ fn e2e_storage_embed_against_copy() {
         }
     };
     // Safety: refuse to run if the path resolves to the live DB.
-    if db.ends_with(LIVE_GLOBAL) || db.contains("/.config/opencode/memory/") {
+    if db.ends_with(LIVE_GLOBAL)
+        || db.ends_with(LEGACY_LIVE_GLOBAL)
+        || db.contains("/.config/local-memory/")
+        || db.contains("/.config/opencode/memory/")
+    {
         panic!("REFUSING to run E2E against a live DB path: {db}");
     }
     if !embed_server_up() {

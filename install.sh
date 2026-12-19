@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# install.sh — set up opencode-memory for opencode / Claude Code / Codex.
+# install.sh — set up local-memory for Claude Code, Codex, Antigravity, Gemini CLI, omp, and opencode.
 #
 # What it does (pure Rust, no Python):
 #   1. Verifies cargo/Rust; installs llama.cpp if missing (Homebrew, else the
@@ -18,18 +18,18 @@
 set -euo pipefail
 
 # --- paths (override via env for a different layout) ---
-GLOBAL_DIR="${GLOBAL_DIR:-$HOME/.config/opencode/memory}"
+GLOBAL_DIR="${GLOBAL_DIR:-$HOME/.config/local-memory}"
 GLOBAL_DB="${GLOBAL_DB:-$GLOBAL_DIR/global.db}"
 EMBEDDING_MODEL="${EMBEDDING_MODEL:-qwen3-embedding-4b}"
 EMBEDDING_URL="${EMBEDDING_URL:-http://localhost:11434/v1/embeddings}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RUST_BIN="$SCRIPT_DIR/rust-memory/target/release/opencode-memory"
+RUST_BIN="$SCRIPT_DIR/rust-memory/target/release/local-memory"
 # MCP clients point straight at the self-contained binary (the memory-mcp wrapper
 # is now only a thin compat shim for older configs).
 MEMORY_BIN="$RUST_BIN"
 
-echo "==> opencode-memory install"
+echo "==> local-memory install"
 echo "    MEMORY_BIN = $MEMORY_BIN"
 echo "    GLOBAL_DB  = $GLOBAL_DB"
 echo "    EMBEDDING  = $EMBEDDING_MODEL @ $EMBEDDING_URL"
@@ -91,8 +91,8 @@ echo "==> Building the Rust MCP server"
 [ -x "$RUST_BIN" ] || { echo "ERROR: build did not produce $RUST_BIN" >&2; exit 1; }
 echo "    ✓ $RUST_BIN"
 if [ -d "$HOME/.local/bin" ]; then
-  install -m 755 "$RUST_BIN" "$HOME/.local/bin/opencode-memory"
-  MEMORY_BIN="$HOME/.local/bin/opencode-memory"
+  install -m 755 "$RUST_BIN" "$HOME/.local/bin/local-memory"
+  MEMORY_BIN="$HOME/.local/bin/local-memory"
   echo "    ✓ installed to $MEMORY_BIN"
 fi
 
@@ -147,7 +147,7 @@ WATCHDOG_SCRIPT="$SCRIPT_DIR/llama-embed-watchdog.sh"
 if [ "${INSTALL_WATCHDOG:-false}" = "true" ] && [ "$(uname)" = "Darwin" ]; then
   echo "==> Installing optional llama-embed watchdog (launchd)"
   LAUNCH_AGENTS_DIR="$HOME/Library/LaunchAgents"
-  PLIST_PATH="$LAUNCH_AGENTS_DIR/ai.opencode.llama-embed-watchdog.plist"
+  PLIST_PATH="$LAUNCH_AGENTS_DIR/ai.local-memory.llama-embed-watchdog.plist"
   mkdir -p "$LAUNCH_AGENTS_DIR"
   [ -f "$PLIST_PATH" ] && launchctl unload "$PLIST_PATH" 2>/dev/null || true
   cat > "$PLIST_PATH" <<EOF
@@ -155,7 +155,7 @@ if [ "${INSTALL_WATCHDOG:-false}" = "true" ] && [ "$(uname)" = "Darwin" ]; then
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key><string>ai.opencode.llama-embed-watchdog</string>
+    <key>Label</key><string>ai.local-memory.llama-embed-watchdog</string>
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>

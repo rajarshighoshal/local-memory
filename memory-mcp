@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # memory-mcp — thin compatibility shim.
 #
-# The opencode-memory binary is now fully self-contained: it anchors project
-# memory to the repo root, lazily starts the llama.cpp embedding server, and runs
-# its own weekly backup / maintenance / association-graph consolidation. So this
-# wrapper only locates the binary and execs it — kept so existing MCP configs that
-# point here keep working. New setups can point their MCP client straight at
-# `opencode-memory <global|project>` (on PATH or an absolute path); no wrapper needed.
+# The local-memory binary is fully self-contained: it anchors project memory to
+# the repo root, lazily starts the llama.cpp embedding server, and runs its own
+# weekly backup / maintenance / association-graph consolidation. This wrapper
+# locates the binary and execs it so older MCP configs pointing here keep working.
+# New setups should invoke `local-memory <global|project>` directly.
 set -euo pipefail
 
 scope="${1:-}"
@@ -15,8 +14,6 @@ case "$scope" in
   *) echo "usage: $0 global|project" >&2; exit 64 ;;
 esac
 
-# Resolve this script's REAL directory (following symlinks) to find the binary
-# built in-tree, then fall back to one on PATH.
 _src="${BASH_SOURCE[0]}"
 while [ -L "$_src" ]; do
   _dir="$(cd -P "$(dirname "$_src")" && pwd)"
@@ -26,22 +23,25 @@ done
 script_dir="$(cd -P "$(dirname "$_src")" && pwd)"
 rust_bin=""
 for candidate in \
+  "${LOCAL_MEMORY_BIN:-}" \
   "${OPENCODE_MEMORY_BIN:-}" \
+  "$HOME/.local/bin/local-memory" \
+  "$script_dir/rust-memory/target/release/local-memory" \
+  "$(command -v local-memory 2>/dev/null || true)" \
   "$HOME/.local/bin/opencode-memory" \
-  "$script_dir/../../opencode-memory/rust-memory/target/release/opencode-memory" \
-  "$script_dir/rust-memory/target/release/opencode-memory"
+  "$script_dir/rust-memory/target/release/opencode-memory" \
+  "$(command -v opencode-memory 2>/dev/null || true)"
 do
   if [[ -n "$candidate" && -x "$candidate" ]]; then
     rust_bin="$candidate"
     break
   fi
 done
-[[ -n "$rust_bin" ]] || rust_bin="$(command -v opencode-memory || true)"
 
 if [[ -z "$rust_bin" || ! -x "$rust_bin" ]]; then
-  echo "opencode-memory not found. Build it:" >&2
+  echo "local-memory not found. Build it:" >&2
   echo "  ( cd \"$script_dir/rust-memory\" && cargo build --release )" >&2
-  echo "or install it:  cargo install opencode-memory" >&2
+  echo "or install it:  cargo install local-memory" >&2
   exit 127
 fi
 

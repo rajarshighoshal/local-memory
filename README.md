@@ -1,194 +1,199 @@
-# opencode-memory
+# local-memory
 
-[![crates.io](https://img.shields.io/crates/v/opencode-memory.svg)](https://crates.io/crates/opencode-memory)
-[![release](https://img.shields.io/github/v/release/rajarshighoshal/opencode-memory.svg)](https://github.com/rajarshighoshal/opencode-memory/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/local-memory.svg)](https://crates.io/crates/local-memory)
+[![release](https://img.shields.io/github/v/release/rajarshighoshal/local-memory.svg)](https://github.com/rajarshighoshal/local-memory/releases/latest)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Persistent, semantic **memory for AI coding agents** — shared across **opencode**, **Claude Code**, and **Codex CLI** via the Model Context Protocol (MCP). Set it up once and every agent on your machine reads from and writes to the same memory.
+Offline, local-first **semantic memory MCP server for AI coding agents** in a single Rust binary. Connect it once and **Claude Code**, **Codex CLI**, **Google Antigravity (`agy`)**, **Gemini CLI**, **Cursor**, **Claude Desktop**, **oh-my-pi (`omp`)**, **Kimi CLI**, and **opencode** all read from and write to the same persistent local database over the Model Context Protocol (MCP).
 
-It's a single self-contained **Rust** binary over **SQLite + [sqlite-vec](https://github.com/asg017/sqlite-vec)**, with embeddings from a local **[llama.cpp](https://github.com/ggml-org/llama.cpp)** server. No Python, no cloud, no external database — your memories never leave your machine.
+Storage uses **SQLite + [sqlite-vec](https://github.com/asg017/sqlite-vec)** (statically compiled in) with **FTS5** trigram keyword indexing. Embeddings run locally through **[llama.cpp](https://github.com/ggml-org/llama.cpp)** (`llama-server`). After the one-time model download, **zero network calls** occur: no cloud database, no API keys, no telemetry, no Docker, and no Python runtime.
 
-## Why
+> *Formerly published as `opencode-memory`. Existing `.opencode-memory/project.db` and `~/.config/opencode/memory/global.db` stores are detected and opened automatically with no manual migration.*
 
-Agents forget everything between sessions. This gives them a durable, searchable memory — decisions, preferences, gotchas, project conventions — recalled by *meaning*, not just keywords, and shared across every CLI you use.
+## Why `local-memory`
 
-## Features
+Coding agents start every session blank, and switching between Claude Code, Codex, Antigravity, or Cursor splits your project context across separate chat logs. Static markdown files (`CLAUDE.md`, `AGENTS.md`) inject every line into every prompt whether relevant or not, while cloud memory APIs send proprietary source discussions and architecture notes off your machine.
 
-- **Two-tier memory** — a **global** store (cross-project facts, preferences) and a **per-project** store that *follows the repo*: move or rename the project folder and its memory comes with it (it lives in `<repo>/.opencode-memory/`).
-- **Semantic + hybrid search** — vector KNN over embeddings, plus a `hybrid` mode that fuses vector search with FTS5 BM25 via Reciprocal Rank Fusion, so exact technical tokens (function names, identifiers) rank too.
-- **Association graph** — weekly consolidation links related memories by similarity; query `connected` neighbors, shortest `path`, `subgraph`, link-prediction (`infer`), and `suggest`.
-- **8 MCP tools** — `memory_store`, `memory_search`, `memory_list`, `memory_update`, `memory_delete`, `memory_health`, `memory_stats`, `memory_graph`.
-- **Local & private** — SQLite on disk, embeddings via local llama.cpp; stdio or bearer-authenticated loopback MCP, never leaves the machine.
-- **Pure Rust** — one statically-linked binary (sqlite-vec compiled in). No runtime dependencies beyond the embedding server.
+`local-memory` keeps a searchable knowledge base on local disk:
 
-## Requirements
+| Capability | Static `CLAUDE.md` / `AGENTS.md` | Cloud Memory APIs | `local-memory` |
+|---|---|---|---|
+| Network / cloud required | No | Yes (API key + remote DB) | **No** (100% loopback / air-gapped after model cache) |
+| Runtime dependencies | None | SDK / network | **1 Rust binary + `llama-server`** |
+| Retrieval | Full file loaded every turn | Vector / hybrid | **Vector KNN + FTS5 BM25 hybrid (RRF) + exact + graph** |
+| Shared across all MCP clients | Manual file sync per tool | Per-account | **Shared SQLite WAL (`stdio` or loopback HTTP daemon)** |
+| Idle RAM footprint | 0 MB | 0 MB | **~10 MB** (`llama-server` unloads after 5 min idle) |
+| Fact updates & history | Manual edit | Varies | **Versioned supersession (`parent_id`, `superseded_by`)** |
 
-- **Rust** (`cargo`) — <https://rustup.rs> (to build from source)
-- **llama.cpp** (`llama-server` on `PATH`) — `brew install llama.cpp`, or build from source. The binary starts it on demand; you don't run it yourself.
-- **sqlite3** CLI *(optional)* — used by `doctor.sh` and the manual backup helpers
-- macOS or Linux
+## Core Features
 
-The default embedding model is **Qwen3-Embedding-4B** (GGUF Q8_0, dim **2560**), auto-downloaded by llama.cpp on first run. **To use any other model, point `MCP_EXTERNAL_EMBEDDING_URL`/`MODEL` at it and set `MCP_EXTERNAL_EMBEDDING_DIM` to its width** — e.g. `all-MiniLM` (384), `text-embedding-3-small` (1536), BGE (1024). A freshly-created DB is built at that width; an existing DB keeps the width it was created with (auto-detected on open, with a warning if your configured dim disagrees).
+- **Two-tier scoped storage**:
+  - **Global memory** (`~/.config/local-memory/global.db`): user preferences, coding habits, and cross-project engineering lessons.
+  - **Project memory** (`<repo-root>/.local-memory/project.db`): architecture decisions, bug root causes, benchmark outcomes, and repo conventions. Lives inside the project directory (gitignored) so it moves when you rename or move the folder.
+- **Semantic, hybrid, and exact search**:
+  - `semantic`: cosine KNN over `sqlite-vec` (`vec0`).
+  - `hybrid` / `ranked`: Reciprocal Rank Fusion (RRF) combining vector KNN with FTS5 trigram BM25, so exact identifiers, function names, and error codes rank alongside conceptual matches.
+  - `exact`: case-insensitive substring match with tag (`any`/`all`) and date (`after`/`before`) filters.
+- **Zero-ceremony embedding lifecycle**:
+  - `local-memory` lazy-starts `llama-server` on `127.0.0.1:11434` on the first embed call, verifies the cached GGUF via SHA-256 stamp, disables `llama-server`'s 8 GiB causal prompt cache (`--cache-ram 0`), and passes `--sleep-idle-seconds 300` so the embedding model unloads to **0 MB RSS** after 5 minutes of inactivity.
+- **Association graph**: Weekly pairwise cosine consolidation builds edges between related memories (`connected` BFS, shortest `path`, `subgraph`, shared-neighbor link prediction `infer`, and unlinked semantic `suggest`).
+- **Built-in automatic recall guidance**: Advertises concise, scope-aware MCP `ServerInfo.instructions` during `initialize` so connected agents recall and store durable facts without extra prompt boilerplate.
+- **Self-maintaining**: Background weekly `VACUUM INTO` backups (90-day retention), `PRAGMA quick_check` + `optimize`, graph consolidation, and opt-in exponential salience eviction (`MCP_EVICTION_ENABLED=true`).
+- **Stdio + Shared Authenticated HTTP Daemon**: Run per-client over `stdio` (`local-memory global` / `local-memory project`) or run one shared loopback Streamable HTTP daemon (`local-memory serve` on `127.0.0.1:11435` with constant-time Bearer token auth and MCP `roots/list` project anchoring).
 
-## Install
+## Zero-Network / Offline Operation
 
-It's one self-contained binary. Pick the install for your platform, then make sure `llama-server` is on `PATH` — the binary lazy-starts it the first time it needs to embed (nothing is resident until you use it). Prebuilt binaries cover `aarch64`/`x86_64` macOS and Linux. After installing, wire up your CLIs (see [Per-CLI setup](#per-cli-setup)).
+Once the embedding GGUF is present on disk, `local-memory` operates completely offline:
 
-### macOS
+1. **No outbound traffic**: `local-memory` only connects to `127.0.0.1:11434` (`llama-server`). It loads the local GGUF file directly with `-m <path>` (verifying SHA-256 against the Hugging Face blob hash) rather than `llama.cpp`'s online `-hf` check.
+2. **Loopback-enforced HTTP daemon**: `local-memory serve` refuses to bind non-loopback interfaces (`0.0.0.0` or LAN IPs are rejected at startup) and requires a `0600` regular non-symlink token file (32..4096 bytes).
+3. **Air-gapped machines**: Copy any GGUF embedding model onto the machine and set `MEMORY_EMBED_MODEL_PATH=/path/to/model.gguf` and `MCP_EXTERNAL_EMBEDDING_DIM=<width>`.
+
+## Quick Install
+
+Prerequisite: [`llama-server`](https://github.com/ggml-org/llama.cpp) on `PATH` (for macOS: `brew install llama.cpp`).
+
+### macOS & Linux
 
 ```bash
-# prebuilt binary via the release installer (recommended)
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/rajarshighoshal/opencode-memory/releases/latest/download/opencode-memory-installer.sh | sh
+# Prebuilt binary via release installer
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/rajarshighoshal/local-memory/releases/latest/download/local-memory-installer.sh | sh
 
-# or, no compile, fetch the prebuilt binary
-cargo binstall opencode-memory
+# Or fetch prebuilt via cargo-binstall
+cargo binstall local-memory
 
-# or compile from crates.io
-cargo install opencode-memory
+# Or compile from crates.io
+cargo install local-memory
 ```
 
-Prerequisite:
+### Build & Auto-Wire From Source
 
 ```bash
-brew install llama.cpp
-```
-
-The binary starts `llama-server` on demand (on `:11434`); you never run it yourself. On first embed it downloads the default model (Qwen3-Embedding-4B, GGUF Q8_0, dim 2560).
-
-### Linux
-
-```bash
-# prebuilt binary via the release installer (recommended)
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/rajarshighoshal/opencode-memory/releases/latest/download/opencode-memory-installer.sh | sh
-
-# or, no compile, fetch the prebuilt binary
-cargo binstall opencode-memory
-
-# or compile from crates.io
-cargo install opencode-memory
-```
-
-Prerequisite: get `llama-server` onto your `PATH` yourself — build it from <https://github.com/ggml-org/llama.cpp> or install via your distro/package manager (there's no auto-install). The binary then starts it on demand (on `:11434`) and downloads the default model (Qwen3-Embedding-4B, GGUF Q8_0, dim 2560) on first embed.
-
-### Windows
-
-Not supported natively. The server reads `HOME` (not `USERPROFILE`) and hard-errors for global scope when it's unset, writes logs to `/tmp`, looks for a bare `llama-server` (not `llama-server.exe`) and falls back to a Homebrew path, and its helper scripts are bash — none of which is guarded for Windows, and no Windows binary is built.
-
-Use **WSL** (Windows Subsystem for Linux) and follow the [Linux](#linux) steps inside it.
-
-### From source
-
-For the batteries-included path on macOS/Linux — builds the release binary, pre-warms the model, installs the optional idle watchdog, activates the pre-push gate, and prints per-CLI config with paths filled in:
-
-```bash
-git clone https://github.com/rajarshighoshal/opencode-memory.git
-cd opencode-memory
+git clone https://github.com/rajarshighoshal/local-memory.git
+cd local-memory
 ./install.sh
+./wire-memory-mcp.sh   # auto-configures Claude Code, Codex, Antigravity, Gemini CLI, omp, Claude Desktop
+./doctor.sh            # verifies binary, embeddings, daemon, and SQLite integrity
 ```
 
-`install.sh` is bash and idempotent — safe to re-run. It also installs llama.cpp for you when missing: Homebrew on macOS (or Linux), else your distro's package manager (`pacman`/`dnf`/`nix`) — best-effort, falling back to a build-from-source pointer if no package is available (e.g. Debian/Ubuntu).
+*(Windows is supported via WSL using the Linux steps above.)*
 
-## Per-CLI setup
+## Client MCP Configuration
 
-`install.sh` prints these with paths filled in. All three point at the same `opencode-memory` binary — `opencode-memory` if it's on `PATH`, otherwise its absolute path — with a `global` or `project` argument.
+`./wire-memory-mcp.sh` configures installed assistants automatically. If configuring manually, `local-memory global` and `local-memory project` require no environment variables (`project` auto-detects the enclosing Git/project root):
 
-- **opencode** — merge `configs/opencode-snippet.jsonc` into the `mcp` block of `~/.config/opencode/opencode.jsonc`.
-- **Claude Code** — run the printed `claude mcp add … -- /path/to/opencode-memory global` (and `project`) commands.
-- **Codex** — merge `configs/codex-config-snippet.toml` into `~/.codex/config.toml`.
-
-Because the binary is self-contained, **the command is the only required setting** — every env var is an optional override of a working default (global store under `~/.config/opencode/memory`, embeddings from llama.cpp on `:11434`, dim 2560). Project scope auto-anchors to the repo root, so it needs no path at all. To use a different embedding model, set `MCP_EXTERNAL_EMBEDDING_URL`/`MODEL` and `MCP_EXTERNAL_EMBEDDING_DIM` (its width).
-
-> Older setups can still point at the `memory-mcp` wrapper — it's now a thin shim that just locates and execs the binary.
-
-### Shared HTTP daemon (optional)
-
-If several CLIs are active at once, one authenticated loopback process avoids a
-separate memory-server process per client and scope:
+### Claude Code
 
 ```bash
-mkdir -p ~/.config/opencode/memory
-# Create a random token using your password manager or OS random source, then:
-chmod 600 ~/.config/opencode/memory/daemon.token
-opencode-memory serve --listen 127.0.0.1:11435 \
-  --token-file ~/.config/opencode/memory/daemon.token
+claude mcp add -s user memory-global -- local-memory global
+claude mcp add -s user memory-project -- local-memory project
 ```
 
-Use `http://127.0.0.1:11435/mcp/global` and
-`http://127.0.0.1:11435/mcp/project` as Streamable HTTP MCP endpoints with an
-`Authorization: Bearer <token>` header. `/health` is a loopback-only readiness
-endpoint. The project endpoint asks the client for MCP roots and accepts exactly
-one existing local `file://` directory; missing or ambiguous roots are rejected.
-The legacy `opencode-memory global|project` stdio transport remains available as
-the rollback path and uses the same databases and tool schemas.
+### Codex CLI (`~/.codex/config.toml`)
 
-## Search modes (`memory_search` `mode`)
+```toml
+[mcp_servers.memory-global]
+command = "local-memory"
+args = ["global"]
 
-| mode | what it does |
+[mcp_servers.memory-project]
+command = "local-memory"
+args = ["project"]
+```
+
+### Google Antigravity (`~/.gemini/config/mcp_config.json`) & Gemini CLI (`~/.gemini/settings.json`) & Cursor (`~/.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "memory-global": {
+      "command": "local-memory",
+      "args": ["global"]
+    },
+    "memory-project": {
+      "command": "local-memory",
+      "args": ["project"]
+    }
+  }
+}
+```
+
+### opencode (`~/.config/opencode/opencode.jsonc`)
+
+```jsonc
+{
+  "mcp": {
+    "memory-global": { "type": "local", "command": ["local-memory", "global"], "enabled": true },
+    "memory-project": { "type": "local", "command": ["local-memory", "project"], "enabled": true }
+  }
+}
+```
+
+### Shared Loopback HTTP Daemon (Optional)
+
+To serve multiple active clients from a single ~10 MB background process:
+
+```bash
+mkdir -p ~/.config/local-memory
+head -c 32 /dev/urandom | base64 > ~/.config/local-memory/daemon.token
+chmod 600 ~/.config/local-memory/daemon.token
+
+local-memory serve --listen 127.0.0.1:11435 \
+  --token-file ~/.config/local-memory/daemon.token
+```
+
+Connect Streamable HTTP MCP clients to `http://127.0.0.1:11435/mcp/global` and `http://127.0.0.1:11435/mcp/project` with `Authorization: Bearer <token>`. `/health` provides a loopback readiness check. The `/mcp/project` endpoint queries the client's MCP `roots/list`, anchors subdirectories to the enclosing repo root, and fails fast if `roots` is unsupported.
+
+## MCP Tools Reference (8 Tools)
+
+| Tool | Purpose |
 |---|---|
-| `semantic` *(default)* | vector KNN over the sqlite-vec embeddings |
-| `hybrid` / `ranked` | Reciprocal Rank Fusion of vector KNN + FTS5 BM25 keyword search |
-| `exact` | case-insensitive substring match |
+| `memory_store` | Store an atomic fact with `metadata: {tags, type, ...}` (exact SHA-256 dedup + 24h cosine near-duplicate guard). |
+| `memory_search` | Query memories via `semantic` (vector KNN), `hybrid` / `ranked` (KNN + FTS5 BM25 RRF), or `exact` substring, filtered by `tags` (`any`/`all`) and `after`/`before` dates. |
+| `memory_list` | Paginated browse filtered by tags and `memory_type`. |
+| `memory_update` | Update tags/type/metadata in place, or pass `versioned: true` with `updates.content` to supersede an outdated fact while preserving `parent_id` and `version` history. |
+| `memory_delete` | Soft-delete by `content_hash` or tag/date filters (`dry_run: true` preview supported; unfiltered mass-delete is blocked). |
+| `memory_graph` | Query the association graph: `connected`, `path`, `subgraph`, `infer` (shared neighbors), `suggest` (unlinked semantic neighbors). |
+| `memory_health` | Database validation, memory counts, file size, and query latency stats. |
+| `memory_stats` | Backend configuration and telemetry summary. |
 
-Optional recency reweight: set `MCP_RECENCY_HALFLIFE_DAYS=N` to decay relevance by age (off by default).
+## Embedding Models & Configuration
 
-## Lifecycle / eviction (opt-in)
+Default model: **Qwen3-Embedding-4B** (`GGUF Q8_0`, 4.28 GB, dim `2560`). To use a smaller model (for example `nomic-embed-text` at 768 dims or `bge-small` / `all-MiniLM` at 384 dims) or another OpenAI-compatible local server:
 
-By default the store is **purely additive** — nothing is ever auto-forgotten. To cap unbounded growth, enable a weekly **soft-eviction** pass with `MCP_EVICTION_ENABLED=true`. It removes only memories that are *both* old **and** low-salience, and reinforces anything you actually use — search stamps `last_accessed`, which slows decay. Eviction soft-deletes like `memory_delete`: the content is tombstoned (recoverable), but the memory's embedding + graph edges are dropped. The first weekly pass after enabling only establishes a baseline — it evicts nothing. All tunables have conservative defaults:
-
-| env | default | meaning |
+| Environment Variable | Default | Purpose |
 |---|---|---|
-| `MCP_EVICTION_ENABLED` | `false` | master switch (opt-in) |
-| `MCP_EVICTION_MAX_AGE_DAYS` | `365` | never evict anything younger than this, whatever its salience |
-| `MCP_EVICTION_HALFLIFE_DAYS` | `90` | idle salience halves every this-many days |
-| `MCP_EVICTION_MIN_SALIENCE` | `0.05` | evict only below this decayed salience |
+| `MEMORY_EMBED_MODEL_PATH` | *(auto-resolved from HF cache)* | Explicit local `.gguf` file path for offline / air-gapped use |
+| `MEMORY_EMBED_REPO` | `Qwen/Qwen3-Embedding-4B-GGUF:Q8_0` | Hugging Face repo:quant selector for cache lookup / initial download |
+| `MEMORY_EMBED_IDLE_SECS` | `300` | Seconds of inactivity before `llama-server` exits to free RAM (`0` keeps warm) |
+| `MCP_EXTERNAL_EMBEDDING_URL` | `http://127.0.0.1:11434/v1/embeddings` | OpenAI-compatible embeddings endpoint |
+| `MCP_EXTERNAL_EMBEDDING_MODEL` | `qwen3-embedding-4b` | Model identifier stamped into memory provenance metadata |
+| `MCP_EXTERNAL_EMBEDDING_DIM` | `2560` | Vector width for newly created databases (existing DBs keep their width) |
+| `MCP_RECENCY_HALFLIFE_DAYS` | `0` *(off)* | Optional exponential recency decay on search relevance |
+| `MCP_EVICTION_ENABLED` | `false` | Opt-in weekly soft-eviction of old, unaccessed low-salience memories |
 
-Salience = `confidence · 0.5^(idle_days / halflife)`, where `idle_days` counts from the later of a memory's creation or its last retrieval.
+## FAQ
 
-## Graph actions (`memory_graph` `action`)
+**Does `local-memory` send any code or memories over the internet?**
+No. SQLite runs in-process and embeddings run against `127.0.0.1:11434` (`llama.cpp`). Only the initial model fetch touches Hugging Face unless you point `MCP_EXTERNAL_EMBEDDING_URL` at a remote host yourself.
 
-| action | args (defaults) | returns |
-|---|---|---|
-| `connected` | `hash`, `max_hops` (2) | memories reachable from `hash` (BFS) |
-| `path` | `hash` (from), `target` (to), `max_hops` (5) | shortest path between two memories |
-| `subgraph` | `hash`, `max_hops` (2) | nodes + edges within N hops |
-| `infer` | `hash`, `limit` (10) | link-prediction candidates by shared neighbors |
-| `suggest` | `hash`, `limit` (10) | semantic neighbors not yet linked |
+**How much RAM does it use?**
+The `local-memory` Rust process uses ~4 to 10 MB RSS. When an embedding is requested, `llama-server` loads the GGUF model (~4.8 GB for Qwen3-Embedding-4B Q8_0, or <500 MB if configured with a small 384/768-dim GGUF) and automatically unloads back to 0 MB after 5 minutes of idle time (`MEMORY_EMBED_IDLE_SECS=300`).
 
-## How it works
+**Can multiple coding agents read and write memories at the same time?**
+Yes. Both `stdio` instances and `local-memory serve` open SQLite in WAL mode with `busy_timeout=5000` and atomic directory locks around weekly maintenance.
 
-The whole server is **one self-contained binary** — it anchors project memory, starts its own embedding server, and maintains itself. No wrapper or cron required.
-
-```
-        ┌────────────────────────────────────────────────────┐
-        │  opencode-memory  (one self-contained Rust binary)   │
-        │  ├─ anchors the project DB to the repo root          │
-        │  ├─ lazily starts the embedding server on demand     │
-        │  ├─ weekly backup / maintenance / graph build        │
-        │  ├─ SQLite + sqlite-vec  (vec0, cosine, dim 2560)    │
-        │  └─ MCP over stdio   ·   embeddings ↓                │
-        │     llama.cpp  (local, :11434)                       │
-        └────────────────────────────────────────────────────┘
-                       ▲  MCP over stdio
-            ┌──────────┼──────────┐
-        opencode   Claude Code   Codex
-```
-
-The binary lazy-starts `llama-server` the first time it needs to embed and passes `--sleep-idle-seconds 300` (`MEMORY_EMBED_IDLE_SECS`, default 5 min), so nothing is resident until you use it and the ~4.3 GB embedding model automatically unloads after 5 minutes of inactivity.
-
-## Project layout
+## Project Layout
 
 | Path | Purpose |
 |---|---|
-| `rust-memory/` | the self-contained Rust MCP server crate (+ `DESIGN.md`) |
-| `wire-memory-mcp.sh` | idempotently wires `opencode-memory` into all installed coding assistants |
-| `memory-mcp` | optional thin compat shim (the binary needs no wrapper; older configs that point here still work) |
-| `llama-embed.sh`, `embed-suspend.sh`, `embed-resume.sh` | helpers to manage or temporarily suspend the local embedding server |
-| `llama-embed-watchdog.sh` | legacy process-polling idle watchdog (superseded by `--sleep-idle-seconds`) |
-| `doctor.sh` | health check (binaries, endpoints, daemon, DB integrity, graph) |
-| `backup-memory.sh`, `maintain-memory.sh` | manual SQLite backup / maintenance (the binary also does this weekly) |
-| `install.sh`, `configs/` | setup + per-CLI config templates |
-| `.githooks/pre-push`, `.github/workflows/ci.yml` | build/test/clippy gates |
-| `dist-workspace.toml`, `.github/workflows/release.yml` | [cargo-dist](https://opensource.axo.dev/cargo-dist/) release: prebuilt binaries + installer on tag push |
+| `rust-memory/` | Self-contained Rust MCP server crate (`local-memory`) and `DESIGN.md` |
+| `wire-memory-mcp.sh` | Idempotently configures all installed coding assistants on macOS/Linux |
+| `install.sh`, `configs/` | Build, model prefetch, and per-CLI config snippets |
+| `doctor.sh` | Health check for binary, embedding endpoint, HTTP daemon, SQLite integrity, and graph edges |
+| `llama-embed.sh`, `embed-suspend.sh`, `embed-resume.sh` | Manual lifecycle & temporary VRAM/RAM suspend helpers for `llama-server` |
+| `backup-memory.sh`, `maintain-memory.sh` | On-demand `VACUUM INTO` backup and SQLite optimization helpers |
+| `llms.txt` | Concise machine-readable project specification for LLM indexing and coding agents |
 
 ## Development
 
@@ -196,10 +201,8 @@ The binary lazy-starts `llama-server` the first time it needs to embed and passe
 cd rust-memory
 cargo build --release
 cargo test
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings
 ```
-
-The pre-push hook and CI both run build + test + clippy on changes to `rust-memory/`.
 
 ## License
 

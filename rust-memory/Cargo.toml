@@ -1,24 +1,24 @@
 [package]
-name = "opencode-memory"
+name = "local-memory"
 version = "0.2.0"
 edition = "2021"
 # MSRV: kept at the toolchain GitHub runners ship so `cargo install` works without a
 # bleeding-edge rustc. The CI `msrv` job pins 1.95.0 and `cargo check`s to keep it honest.
 rust-version = "1.95"
-description = "Persistent semantic memory for AI agents — stdio or authenticated shared HTTP MCP over SQLite + sqlite-vec with local llama.cpp embeddings."
+description = "Offline, local-first semantic memory MCP server for AI coding agents (Claude Code, Codex, Antigravity, Cursor, opencode) over SQLite + sqlite-vec + llama.cpp."
 license = "MIT"
 authors = ["Rajarshi Ghoshal"]
-repository = "https://github.com/rajarshighoshal/opencode-memory"
-homepage = "https://github.com/rajarshighoshal/opencode-memory"
+repository = "https://github.com/rajarshighoshal/local-memory"
+homepage = "https://github.com/rajarshighoshal/local-memory"
 readme = "README.md"
-keywords = ["mcp", "memory", "embeddings", "sqlite", "ai-agents"]
-categories = ["command-line-utilities", "database"]
+keywords = ["mcp", "memory", "ai-agents", "sqlite", "local-first"]
+categories = ["command-line-utilities", "database", "development-tools"]
 
-# Self-contained binary, invoked as `opencode-memory <global|project>`: it anchors
+# Self-contained binary, invoked as `local-memory <global|project>`: it anchors
 # project memory to the repo root, lazily starts the local llama.cpp embedding
 # server, and runs its own weekly maintenance — no wrapper required.
 [[bin]]
-name = "opencode-memory"
+name = "local-memory"
 path = "src/main.rs"
 
 [dependencies]

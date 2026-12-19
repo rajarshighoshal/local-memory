@@ -1,0 +1,31 @@
+# local-memory
+
+> Offline, local-first persistent semantic memory MCP server for AI coding agents (Claude Code, Codex CLI, Google Antigravity, Gemini CLI, Cursor, Claude Desktop, oh-my-pi, Kimi CLI, opencode). Single statically-linked Rust binary over SQLite + sqlite-vec + FTS5 + local llama.cpp embeddings. Zero cloud dependencies and zero outbound network calls after model download. Formerly published as `opencode-memory` (backward-compatible with `.opencode-memory/` and `~/.config/opencode/memory/`).
+
+- Repository: https://github.com/rajarshighoshal/local-memory
+- Crate: https://crates.io/crates/local-memory
+- License: MIT
+
+## Key Facts for Agents & Developers
+
+- **Install**: `cargo install local-memory` (or `cargo binstall local-memory`, plus `brew install llama.cpp` so `llama-server` is on `PATH`).
+- **Two scopes**:
+  - `local-memory global`: cross-project user preferences and reusable lessons (`~/.config/local-memory/global.db`).
+  - `local-memory project`: repository-anchored decisions, bug root causes, and conventions (`<repo-root>/.local-memory/project.db`, auto-detecting `.opencode-memory/project.db` when present).
+- **Shared HTTP daemon**: `local-memory serve --listen 127.0.0.1:11435 --token-file ~/.config/local-memory/daemon.token` exposes `/mcp/global` and `/mcp/project` over Streamable HTTP with Bearer auth and MCP `roots/list` repo-root anchoring, plus `/health`.
+- **Offline / zero-network**: Uses local `-m <gguf>` (SHA-256 verified against Hugging Face blob hash) on `127.0.0.1:11434`. Supports air-gapped `.gguf` files via `MEMORY_EMBED_MODEL_PATH` and custom dimensions via `MCP_EXTERNAL_EMBEDDING_DIM`.
+- **Minimal RAM footprint**: `local-memory` daemon uses ~10 MB RSS; `llama-server` is lazily started on demand with `--cache-ram 0 --sleep-idle-seconds 300` so the embedding model unloads to 0 MB RSS after 5 minutes idle.
+- **8 MCP tools**:
+  - `memory_store`: `{ content, metadata?: { tags?, type?, ...extra }, conversation_id? }`
+  - `memory_search`: `{ query?, mode?: "semantic"|"hybrid"|"ranked"|"exact", tags?, tag_match?: "any"|"all", after?, before?, limit?, include_superseded? }`
+  - `memory_list`: `{ page?, page_size?, tags?, tag_match?, memory_type? }`
+  - `memory_update`: `{ content_hash, updates: { tags?, memory_type?, metadata?, content?, reason? }, versioned?: bool }`
+  - `memory_delete`: `{ content_hash?, tags?, tag_match?, before?, after?, dry_run?: bool }`
+  - `memory_graph`: `{ action: "connected"|"path"|"subgraph"|"infer"|"suggest", hash?, target?, max_hops?, limit? }`
+  - `memory_health`: `{}`
+  - `memory_stats`: `{}`
+
+## Documentation
+
+- [README.md](https://github.com/rajarshighoshal/local-memory/blob/main/README.md): Full installation, offline setup, per-client MCP configuration, and environment variables.
+- [rust-memory/DESIGN.md](https://github.com/rajarshighoshal/local-memory/blob/main/rust-memory/DESIGN.md): SQLite schema, `sqlite-vec` static linking, RRF hybrid search, and storage invariants.
