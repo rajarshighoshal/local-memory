@@ -1873,8 +1873,11 @@ pub fn blob_to_vec(blob: &[u8]) -> Result<Vec<f32>> {
     // bytemuck requires 4-byte alignment; blob from SQLite may not be aligned,
     // so build the Vec<f32> explicitly from LE chunks (correct on any platform).
     Ok(blob
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(f32::from_le_bytes)
         .collect())
 }
 
